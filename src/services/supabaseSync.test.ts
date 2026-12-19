@@ -20,6 +20,11 @@ it('coalesces edits, retries offline and preserves changes on conflict',async()=
   vi.stubGlobal('fetch',request);
   try{
     await openCloud('test','test');
+    closeCloud();
+    request.mockClear();
+    await openCloud('test','test');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toContain('select=revision');
     vi.useFakeTimers();
     queueComparison();queueComparison();
     await vi.advanceTimersByTimeAsync(710);

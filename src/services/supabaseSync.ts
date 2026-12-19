@@ -5,6 +5,130 @@ const tables=['products','allowanceImports','movementImports','movementItems','c
 const prefix='pilot-audit-count-comparison-v1-';
 const pending='stock-pilot-unsaved', base='stock-live-base', flight='stock-live-flight';
 const endpoint='/rest/v1/stock_live?limit=1';
+const meta=()=>db.table('syncCache');
+const recordsKey='stock-records-v3';
+let split=false;
+type Row=Record<string,unknown>;
+type Index=Record<string,unknown>;
+export function diffRows(before:Index,after:Index){
+  const patch:Index=Object.create(null);
+  for(const key of Object.keys(before))if(!Object.hasOwn(after,key))patch[key]=null;
+  for(const key of Object.keys(after))if(JSON.stringify(before[key])!==JSON.stringify(after[key]))patch[key]=after[key];
+  return patch;
+}
+function indexRows(name:string,rows:Row[]){
+  const key=name==='products'?'productCode':'id';
+  return Object.fromEntries(rows.map(row=>[String(row[key]),row]));
+}
+function revive(obj:unknown):unknown{
+  if(!obj||typeof obj!=='object')return obj;
+  for(const [key,value] of Object.entries(obj)){
+    if(typeof value==='string'&&/(At|Date|From|To)$/.test(key)&&!isNaN(Date.parse(value)))Object.assign(obj,{[key]:new Date(value)});
+    else if(value&&typeof value==='object')revive(value);
+  }
+  return obj;
+}
+const storage='/storage/v1/object/';
+const owner='dde14e3b-81ea-4b45-9ed7-c80ac3a490a5';
+async function photoPath(value:string){
+  const blob=await (await fetch(value)).blob();
+  const ext=blob.type==='image/webp'?'webp':blob.type==='image/png'?'png':'jpg';
+  const path=owner+'/'+crypto.randomUUID()+'.'+ext;
+  const res=await fetch(host+storage+'stock-photos/'+path,{method:'POST',headers:{apikey,Authorization:'Bearer '+token,'Content-Type':blob.type},body:blob,signal:AbortSignal.timeout(60000)});
+  if(!res.ok)throw Error('ส่งภาพไม่ได้ '+res.status);
+  return 'storage:'+path;
+}
+async function readSection(section:string,imports:number[]|null=null){
+  const row=await api('/rest/v1/rpc/stock_read_v3',{section,imports});
+  if(!row?.revision||!row.data)throw Error('อ่านข้อมูล Supabase ไม่สำเร็จ');
+  if(section!=='main'&&row.revision!==localStorage.getItem(base))throw Error(conflict);
+  return row;
+}
+export async function resolvePhotos<T extends {id?:number;photoDataUrl:string}>(rows:T[]){
+  const legacy=rows.filter(r=>r.photoDataUrl.startsWith('legacy:'));
+  const old=legacy.length?(await readSection('photos',legacy.map(r=>Number(r.id)))).data.damagedCounts:{};
+  const result:T[]=[];
+  for(const row of rows){
+    let value=row.photoDataUrl;
+    if(value.startsWith('legacy:'))value=old?.[String(row.id)]?.photoDataUrl;
+    if(value?.startsWith('storage:')){
+      const path=value.slice(8);
+      if(!path.startsWith(owner+'/'))throw Error('เส้นทางภาพไม่ถูกต้อง');
+      const res=await fetch(host+storage+'authenticated/stock-photos/'+path,{headers:{apikey,Authorization:'Bearer '+token}});
+      if(!res.ok)throw Error('โหลดภาพไม่ได้ '+res.status);
+      const blob=await res.blob();
+      value=await new Promise<string>((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }
+    if(!value?.startsWith('data:image/'))throw Error('ข้อมูลภาพไม่ครบ');
+    result.push({...row,photoDataUrl:value});
+  }
+  return result;
+}
+export async function loadMovements(branch?:string){
+  if(!split)return;
+  const epoch=generation;
+  const ids=branch?(await db.movementImports.toArray()).filter(m=>m.branchName===branch).map(m=>Number(m.id)):null;
+  if(ids&&!ids.length)return;
+  const row=await readSection('movement',ids);
+  const remote=row.data.movementItems||{};
+  if(epoch!==generation||row.revision!==localStorage.getItem(base))throw Error(conflict);
+  await db.transaction('rw',db.movementItems,meta(),async()=>{
+    const before=await meta().get('movementItems')||{};
+    const missing=Object.keys(remote).filter(key=>!Object.hasOwn(before,key));
+    if(missing.length){
+      await db.table('movementItems').bulkAdd(missing.map(k=>revive(remote[k])));
+      await meta().put({...before,...remote},'movementItems');
+    }
+  });
+}
+export async function movementStart(){
+  if(!split)return 0;
+  const last=await db.movementItems.orderBy('id').last();
+  return Math.max(Number(await meta().get('maxId')||0),last?.id||0)+1;
+}
+async function makePatch(changes:Index){
+  const patch:Record<string,Index>={};
+  for(const [name,rows] of Object.entries(changes)){
+    const before=await meta().get(name)||{};
+    const after=Array.isArray(rows)?indexRows(name,rows):rows as Index;
+    const delta=diffRows(before,after);
+    if(name==='damagedCounts'){
+      for(const item of Object.values(delta)){
+        const row=item as Row;
+        if(typeof row?.photoDataUrl==='string'&&row.photoDataUrl.startsWith('data:image/')){
+          row.photoDataUrl=await photoPath(row.photoDataUrl);
+        }
+      }
+    }
+    patch[name]=delta;
+  }
+  return patch;
+}
+async function finishPatch(id:string){
+  await db.transaction('rw',meta(),db.damagedCounts,async()=>{
+    const saved=await meta().get('outgoing');
+    if(saved?.id!==id)throw Error('ไม่พบชุดข้อมูลที่ส่ง');
+    for(const [name,delta] of Object.entries(saved.patch as Record<string,Index>)){
+      const before=await meta().get(name)||{};
+      for(const [key,row] of Object.entries(delta)){
+        if(row===null)delete before[key];
+        else{
+          before[key]=row;
+          if(name==='damagedCounts'&&String((row as Row).photoDataUrl).startsWith('storage:')){
+            await db.damagedCounts.update(Number(key),{photoDataUrl:String((row as Row).photoDataUrl)});
+          }
+        }
+      }
+      await meta().put(before,name);
+    }
+    await meta().put(id,'revision');
+  });
+}
+
 let token='', refresh='', expires=0, busy=false, generation=0, retry=2000;
 let timer:ReturnType<typeof setTimeout>;
 function status(value:string){
@@ -17,7 +141,7 @@ async function api(path:string,body?:unknown){
     headers:{apikey,'Content-Type':'application/json',...(!path.startsWith('/auth/')?{Authorization:'Bearer '+token}:{})},
     body:body?JSON.stringify(body):undefined});
   if(!res.ok)throw Error('Supabase '+res.status+' · ตรวจบัญชี สิทธิ์ และการตั้งค่าฐานข้อมูล');
-  return res.json();
+  return res.status===204?null:res.json();
 }
 export async function authenticate(email:string,password:string){
   const auth=await api('/auth/v1/token?grant_type=password',{email:email.trim(),password});
@@ -80,7 +204,7 @@ async function flush(){
       const [head]=await api(endpoint+'&select=revision');
       if(epoch!==generation)return;
       const prior=JSON.parse(last);
-      if(head.revision===prior.id){acknowledge(prior.id,prior.sent);return}
+      if(head.revision===prior.id){if(split)await finishPatch(prior.id);acknowledge(prior.id,prior.sent);return}
       if(head.revision!==localStorage.getItem(base))throw Error(conflict);
     }
     const sent=queued(),changes:Record<string,unknown>={};
@@ -91,10 +215,15 @@ async function flush(){
     if(sent.comparisons)changes.comparisons=Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>[k,localStorage.getItem(k)]));
     if(epoch!==generation)return;
     const id=crypto.randomUUID();
+    const patch=split?await makePatch(changes):undefined;
+    if(epoch!==generation)return;
+    if(split)await meta().put({id,patch},'outgoing');
     localStorage.setItem(flight,JSON.stringify({id,sent}));
-    const result=await api('/rest/v1/rpc/stock_save',{base:localStorage.getItem(base),mutation:id,changes});
+    const result=await api('/rest/v1/rpc/'+(split?'stock_patch_v3':'stock_save'),{base:localStorage.getItem(base),mutation:id,changes:patch??changes});
     if(epoch!==generation)return;
     if(result!==id)throw Error(conflict);
+    if(split)await finishPatch(id);
+    else await meta().put(id,'revision');
     acknowledge(id,sent);
   }catch(e){
     const blocked=e instanceof Error&&e.message===conflict;
@@ -120,24 +249,55 @@ function online(){schedule(0)}
 function warn(event:BeforeUnloadEvent){
   if(localStorage.getItem(pending)){event.preventDefault();event.returnValue=true}
 }
+async function readMain(head:{split_ready?:boolean}){
+  if(head?.split_ready===true){
+    const row=await readSection('main');
+    split=true;
+    const snapshot:Record<string,unknown>=Object.fromEntries(tables.map(t=>[t,Object.values(row.data[t]||{})]));
+    snapshot.comparisons=row.data.comparisons||{};
+    revive(snapshot);
+    return {...row,snapshot};
+  }
+  split=false;
+  const [row]=await api(endpoint);
+  revive(row.snapshot);
+  return row;
+}
 export async function openCloud(email:string,password:string){
   await lock();
   try{
     session(await authenticate(email,password));
+    split=localStorage.getItem(recordsKey)==='yes';
     if(localStorage.getItem(pending)){
       queued();
       if(!localStorage.getItem(base))throw Error('ไม่พบเวอร์ชันงานค้าง · โปรดสำรองก่อน');
     }else{
-      const [row]=await api(endpoint);
-      if(!row?.revision||!tables.every(t=>Array.isArray(row.snapshot?.[t])))throw Error('ไม่พบข้อมูลครบถ้วน ตรวจสอบ 02-live.sql');
-      const data=JSON.parse(JSON.stringify(row.snapshot),(k,v)=>typeof v==='string'&&/(At|Date|From|To)$/.test(k)&&!isNaN(Date.parse(v))?new Date(v):v);
-      await db.transaction('rw',tables.map(t=>db.table(t)),async()=>{
-        for(const t of tables){await db.table(t).clear();await db.table(t).bulkAdd(data[t])}
-      });
-      for(const k of Object.keys(localStorage))if(k.startsWith(prefix))localStorage.removeItem(k);
-      for(const [k,v] of Object.entries(row.snapshot.comparisons||{}))if(k.startsWith(prefix)&&typeof v==='string')localStorage.setItem(k,v);
-      localStorage.setItem(base,row.revision);
-      localStorage.removeItem(flight);
+      const [head]=await api(endpoint+'&select=revision,snapshot->split_ready');
+      if(!head?.revision)throw Error('ไม่พบข้อมูลบัญชี');
+      const cached=await meta().get('revision');
+      if(cached!==head.revision||localStorage.getItem(base)!==head.revision){
+        const row=await readMain(head);
+        const snapshot=row.snapshot;
+        if(!tables.every(t=>Array.isArray(snapshot?.[t])))throw Error('ข้อมูลไม่ครบ');
+        localStorage.removeItem(base);
+        await db.transaction('rw',[...tables.map(t=>db.table(t)),meta()],async()=>{
+          await meta().clear();
+          for(const t of tables){
+            const table=db.table(t);
+            await table.clear();
+            await table.bulkAdd(snapshot[t]);
+            if(split&&t!=='movementItems')await meta().put(indexRows(t,snapshot[t]),t);
+          }
+          await meta().put(snapshot.comparisons||{},'comparisons');
+          await meta().put(row.maxId||0,'maxId');
+          await meta().put(row.revision,'revision');
+        });
+        for(const k of Object.keys(localStorage))if(k.startsWith(prefix))localStorage.removeItem(k);
+        for(const [k,v] of Object.entries(snapshot.comparisons||{}))if(k.startsWith(prefix)&&typeof v==='string')localStorage.setItem(k,v);
+        localStorage.setItem(recordsKey,split?'yes':'no');
+        localStorage.setItem(base,row.revision);
+        localStorage.removeItem(flight);
+      }
     }
     const el=document.createElement('div');
     el.id='cloud-status';el.className='btn-primary';el.setAttribute('role','status');
@@ -151,7 +311,7 @@ export async function openCloud(email:string,password:string){
 }
 export function closeCloud(){
   generation++;
-  token=refresh='';
+  split=false;token=refresh='';
   clearTimeout(timer);
   release?.();release=undefined;
   window.removeEventListener('online',online);

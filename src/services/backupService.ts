@@ -1,7 +1,7 @@
 import Dexie from 'dexie';
 import {db} from '../db/database';
 import {getCurrentUser, type AuthUser} from './authService';
-import {queueSync} from './supabaseSync';
+import {loadMovements,resolvePhotos,queueSync} from './supabaseSync';
 
 export const backupTableNames = ['products','allowanceImports','movementImports','movementItems','countSessions','countSessionItems','countTransactions','damagedCounts','movementDrafts','auditUsers','exportRecords'] as const;
 export type BackupTableName=typeof backupTableNames[number];
@@ -36,7 +36,7 @@ export function parseBackupText(text:string,fileName='backup.json'):BackupPrevie
   return{fileName,document:{format:'audit-stock-count-backup',version:raw.version,exportedAt,data},counts:Object.fromEntries(backupTableNames.map(name=>[name,data[name].length])) as Record<BackupTableName,number>};
 }
 
-export async function createBackupDocument():Promise<BackupDocument>{const entries=await Promise.all(backupTableNames.map(async name=>[name,await db.table(name).toArray()] as const));return{format:'audit-stock-count-backup',version:2,exportedAt:new Date().toISOString(),data:Object.fromEntries(entries) as BackupData}}
+export async function createBackupDocument():Promise<BackupDocument>{await loadMovements();const entries=await Promise.all(backupTableNames.map(async name=>[name,name==="damagedCounts"?await resolvePhotos(await db.damagedCounts.toArray()):await db.table(name).toArray()] as const));return{format:'audit-stock-count-backup',version:2,exportedAt:new Date().toISOString(),data:Object.fromEntries(entries) as BackupData}}
 export async function downloadJsonBackup(prefix='Audit_Stock_Backup'){const backup=await createBackupDocument(),blob=new Blob([encodeJson(backup)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a'),stamp=new Date().toISOString().replace(/[:.]/g,'-');link.href=url;link.download=`${prefix}_${stamp}.json`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);return backup}
 export async function readBackupFile(file:File){if(file.size>100*1024*1024)throw new Error('ไฟล์ Backup มีขนาดเกิน 100 MB');return parseBackupText(await file.text(),file.name)}
 export async function restoreBackup(preview:BackupPreview,actor:AuthUser|undefined=getCurrentUser(),backupCurrent:()=>Promise<unknown>=()=>downloadJsonBackup('Audit_Stock_Before_Restore')){

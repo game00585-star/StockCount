@@ -1,7 +1,7 @@
 import {db} from '../db/database';
 import type {CountSession,CountTransaction,ParsedMovement,ParsedProduct,ProductMasterRow} from '../types';
 import {createSessionNumber,enrichAllowanceWithProductMaster} from '../utils/stock';
-import {queueDeletes, queueSync} from './supabaseSync';
+import {movementStart,queueDeletes, queueSync} from './supabaseSync';
 import {getCurrentUser,verifyHistoryDeleteCredentials} from './authService';
 
 async function deleteSessionData(sessionId:number){
@@ -55,9 +55,10 @@ export const auditRepository={
   },
   async addMovement(fileName:string,rows:ParsedMovement[],session:CountSession,by:string){
     const now=new Date();
+    const first=await movementStart();
     const importId=await db.transaction('rw',db.movementImports,db.movementItems,db.countSessionItems,db.countSessions,async()=>{
       const importId=Number(await db.movementImports.add({fileName,branchName:session.branchName,totalRows:rows.length,matchedCount:rows.filter(r=>r.matched).length,unmatchedCount:rows.filter(r=>!r.matched&&r.status==='valid').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by}));
-      await db.movementItems.bulkAdd(rows.map(r=>({movementImportId:importId,productCode:r.productCode,sourceProductName:r.sourceProductName,sourceUnit:r.sourceUnit,sourceBalance:r.sourceBalance,matched:!!r.matched,matchReason:r.matchReason||'',createdAt:now})));
+      await db.movementItems.bulkAdd(rows.map((r,index)=>({...first?{id:first+index}:{},movementImportId:importId,productCode:r.productCode,sourceProductName:r.sourceProductName,sourceUnit:r.sourceUnit,sourceBalance:r.sourceBalance,matched:!!r.matched,matchReason:r.matchReason||'',createdAt:now})));
       for(const r of rows.filter(r=>r.selected&&r.matched&&r.product)){
         const existing=await db.countSessionItems.where('[sessionId+productCode]').equals([session.id!,r.productCode]).first();
         const data={sessionId:session.id!,productCode:r.productCode,productNameSnapshot:r.product!.productName,unitSnapshot:r.product!.unit,sourceBalance:r.sourceBalance,addedAt:existing?.addedAt||now};

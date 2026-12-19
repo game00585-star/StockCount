@@ -1,3 +1,4 @@
+import {loadMovements} from '../services/supabaseSync';
 import {useMemo,useState} from 'react';
 import {useLiveQuery} from 'dexie-react-hooks';
 import {useNavigate} from 'react-router-dom';
@@ -27,7 +28,7 @@ export default function MovementImportPageV2(){
   const matchedCount=useMemo(()=>rows.filter(row=>row.matched).length,[rows]);
   const selectedCount=useMemo(()=>rows.filter(row=>row.selected&&row.matched).length,[rows]);
   const choose=(session:CountSession)=>{if(!canAccessBranch(currentUser,session.branchName))return;setSelectedId(session.id);localStorage.setItem(sessionKey,String(session.id));setCreating(false);setRows([]);};
-  const openStock=(session:CountSession)=>{choose(session);nav('/count');};
+  const openStock=(session:CountSession)=>{choose(session);void loadMovements(session.branchName).catch(error=>console.warn('Movement history',error));nav('/count');};
   const removeBranch=async(session:CountSession)=>{
     if(!session.id||!confirm(`ลบสาขา ${session.branchName} และข้อมูลการนับทั้งหมดใช่หรือไม่?`))return;
     await auditRepository.deleteSession(session.id);
