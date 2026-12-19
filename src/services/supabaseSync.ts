@@ -1,13 +1,27 @@
-import {db} from '../db/database';
+import {db,selectDatabase} from '../db/database';
 const host='https://tcnxnbjbjcvdlmluefmv.supabase.co';
 const apikey='sb_publishable_5wMC3oU_9HFEH5-BizBXbw_3sBfnuC-';
 const tables=['products','allowanceImports','movementImports','movementItems','countSessions','countSessionItems','countTransactions','damagedCounts','movementDrafts'];
-const prefix='pilot-audit-count-comparison-v1-';
-const pending='stock-pilot-unsaved', base='stock-live-base', flight='stock-live-flight';
+let prefix='pilot-audit-count-comparison-v1-';
+let pending='stock-pilot-unsaved', base='stock-live-base', flight='stock-live-flight';
 const endpoint='/rest/v1/stock_live?limit=1';
 const meta=()=>db.table('syncCache');
-const recordsKey='stock-records-v3';
-let split=false;
+let recordsKey='stock-records-v3';
+let split=false,account='';
+type Profile={role:'ADMIN'|'AUDITOR'|'USER';branches:string[];name:string;revision:string};
+export function userScope(){return account&&account!==owner?account+':':''}
+export function currentId(){return account}
+export function newRowId(){
+  return account&&account!==owner?Number.parseInt(crypto.randomUUID().replaceAll('-','').slice(0,12),16)+1000000000:undefined;
+}
+export async function manageUsers(body:object){
+  if(!token)throw Error('กรุณาเข้าสู่ระบบ');
+  if(Date.now()>=expires)session(await api('/auth/v1/token?grant_type=refresh_token',{refresh_token:refresh}));
+  const response=await fetch('/api/stock-users',{method:'POST',cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||!data)throw Error(data?.error||'ตรวจสอบการตั้งค่า Vercel API');
+  return data;
+}
 type Row=Record<string,unknown>;
 type Index=Record<string,unknown>;
 export function diffRows(before:Index,after:Index){
@@ -33,7 +47,7 @@ const owner='dde14e3b-81ea-4b45-9ed7-c80ac3a490a5';
 async function photoPath(value:string){
   const blob=await (await fetch(value)).blob();
   const ext=blob.type==='image/webp'?'webp':blob.type==='image/png'?'png':'jpg';
-  const path=owner+'/'+crypto.randomUUID()+'.'+ext;
+  const path=owner+'/'+(account===owner?'':account+'/')+crypto.randomUUID()+'.'+ext;
   const res=await fetch(host+storage+'stock-photos/'+path,{method:'POST',headers:{apikey,Authorization:'Bearer '+token,'Content-Type':blob.type},body:blob,signal:AbortSignal.timeout(60000)});
   if(!res.ok)throw Error('ส่งภาพไม่ได้ '+res.status);
   return 'storage:'+path;
@@ -145,7 +159,7 @@ async function api(path:string,body?:unknown){
 }
 export async function authenticate(email:string,password:string){
   const auth=await api('/auth/v1/token?grant_type=password',{email:email.trim(),password});
-  if(auth.user?.id!=='dde14e3b-81ea-4b45-9ed7-c80ac3a490a5'||auth.user?.app_metadata?.stock_role!=='migration_admin'||!auth.access_token)throw Error('เฉพาะผู้ดูแลที่ได้รับสิทธิ์');
+  if(!auth.user?.id||!auth.access_token)throw Error('เข้าสู่ระบบไม่สำเร็จ');
   return auth;
 }
 function session(auth:{access_token:string;refresh_token:string;expires_in:number}){
@@ -201,7 +215,7 @@ async function flush(){
     }
     const last=localStorage.getItem(flight);
     if(last){
-      const [head]=await api(endpoint+'&select=revision');
+      const head=account===owner?(await api(endpoint+'&select=revision'))[0]:await api('/rest/v1/rpc/stock_access',{});
       if(epoch!==generation)return;
       const prior=JSON.parse(last);
       if(head.revision===prior.id){if(split)await finishPatch(prior.id);acknowledge(prior.id,prior.sent);return}
@@ -266,16 +280,28 @@ async function readMain(head:{split_ready?:boolean}){
 export async function openCloud(email:string,password:string){
   await lock();
   try{
-    session(await authenticate(email,password));
+    const auth=await authenticate(email,password);
+    session(auth);
+    account=auth.user.id;
+    const root=account===owner&&auth.user.app_metadata?.stock_role==='migration_admin';
+    const profile:Profile=root?{role:'ADMIN',branches:['*'],name:'ผู้ดูแล Supabase',revision:''}:await api('/rest/v1/rpc/stock_access',{});
+    if(!profile?.role||!Array.isArray(profile.branches))throw Error('บัญชีถูกปิดหรือยังไม่ได้รับสิทธิ์');
+    const scope=userScope();
+    pending=scope+'stock-pilot-unsaved';base=scope+'stock-live-base';flight=scope+'stock-live-flight';
+    recordsKey=scope+'stock-records-v3';prefix=scope+'pilot-audit-count-comparison-v1-';
+    selectDatabase(scope);
+    const permissions=JSON.stringify([profile.role,profile.branches]);
+    const changed=!root&&await meta().get('permissions')!==permissions;
+    if(changed&&localStorage.getItem(pending))throw Error('สิทธิ์เปลี่ยนและมีงานค้าง กรุณาติดต่อผู้ดูแล');
     split=localStorage.getItem(recordsKey)==='yes';
     if(localStorage.getItem(pending)){
       queued();
       if(!localStorage.getItem(base))throw Error('ไม่พบเวอร์ชันงานค้าง · โปรดสำรองก่อน');
     }else{
-      const [head]=await api(endpoint+'&select=revision,snapshot->split_ready');
+      const head=root?(await api(endpoint+'&select=revision,snapshot->split_ready'))[0]:{revision:profile.revision,split_ready:true};
       if(!head?.revision)throw Error('ไม่พบข้อมูลบัญชี');
       const cached=await meta().get('revision');
-      if(cached!==head.revision||localStorage.getItem(base)!==head.revision){
+      if(changed||cached!==head.revision||localStorage.getItem(base)!==head.revision){
         const row=await readMain(head);
         const snapshot=row.snapshot;
         if(!tables.every(t=>Array.isArray(snapshot?.[t])))throw Error('ข้อมูลไม่ครบ');
@@ -289,6 +315,7 @@ export async function openCloud(email:string,password:string){
             if(split&&t!=='movementItems')await meta().put(indexRows(t,snapshot[t]),t);
           }
           await meta().put(snapshot.comparisons||{},'comparisons');
+          await meta().put(permissions,'permissions');
           await meta().put(row.maxId||0,'maxId');
           await meta().put(row.revision,'revision');
         });
@@ -307,11 +334,12 @@ export async function openCloud(email:string,password:string){
     window.addEventListener('online',online);
     window.addEventListener('beforeunload',warn);
     schedule(0);
+    return profile;
   }catch(error){closeCloud();throw error}
 }
 export function closeCloud(){
   generation++;
-  split=false;token=refresh='';
+  account='';split=false;token=refresh='';
   clearTimeout(timer);
   release?.();release=undefined;
   window.removeEventListener('online',online);

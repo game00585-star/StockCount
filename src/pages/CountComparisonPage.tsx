@@ -1,3 +1,4 @@
+import {userScope} from '../services/supabaseSync';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {useLiveQuery} from 'dexie-react-hooks';
 import {Download,FileSpreadsheet,Printer,Search,ShieldCheck,Trash2,Upload} from 'lucide-react';
@@ -18,7 +19,7 @@ type Overrides=Record<string,{auditTotal?:number;managerTotal?:number}>;
 type StoredComparison={fileName:string;managerRows:ManagerCountRow[];overrides:Overrides};
 const statusLabel=(status:CountComparisonRow['status'])=>status==='MATCH'?'ตรงกัน':status==='DIFFERENT'?'ไม่ตรงกัน':status==='AUDIT_ONLY'?'เฉพาะ Audit':'เฉพาะผู้จัดการ';
 const normalized=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase();
-const storageKey=(sessionId:number)=>`pilot-audit-count-comparison-v1-${sessionId}`;
+const storageKey=(sessionId:number)=>`${userScope()}pilot-audit-count-comparison-v1-${sessionId}`;
 const readStored=(sessionId?:number)=>{if(!sessionId)return undefined;try{return JSON.parse(localStorage.getItem(storageKey(sessionId))||'null') as StoredComparison|null||undefined}catch{return undefined}};
 
 export default function CountComparisonPage(){

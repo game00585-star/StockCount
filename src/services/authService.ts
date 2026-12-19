@@ -1,5 +1,5 @@
 import type {AuditUser, CountSession} from '../types';
-import {openCloud,closeCloud,authenticate} from './supabaseSync';
+import {openCloud,closeCloud,authenticate,currentId} from './supabaseSync';
 let current:AuthUser|undefined;
 export type AuthUser = Omit<AuditUser, 'password'>;
 
@@ -24,14 +24,14 @@ export function logout(){
   window.dispatchEvent(new Event('audit-auth-changed'));
 }
 export async function login(username:string,password:string){
-  await openCloud(username,password);
-  current=withoutPassword({username:username.trim(),displayName:'ผู้ดูแล Supabase',password:'',role:'ADMIN',allowedBranches:['*'],isActive:true,createdAt:new Date(),updatedAt:new Date()});
+  const profile=await openCloud(username,password);
+  current=withoutPassword({username:username.trim(),displayName:profile.name,password:'',role:profile.role,allowedBranches:profile.branches,isActive:true,createdAt:new Date(),updatedAt:new Date()});
   window.dispatchEvent(new Event('audit-auth-changed'));
   return current;
 }
 export async function verifyHistoryDeleteCredentials(username:string,password:string,_branchName:string){
   if(!current)throw Error('กรุณาเข้าสู่ระบบ');
-  await authenticate(username,password);
+  if(current.role!=='ADMIN'||(await authenticate(username,password)).user.id!==currentId())throw Error('ต้องยืนยันด้วยบัญชีผู้ดูแลปัจจุบัน');
   return current;
 }
 export function canAccessBranch(user: AuthUser | undefined, branchName: string) {

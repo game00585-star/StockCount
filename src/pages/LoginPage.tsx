@@ -16,8 +16,8 @@ export default function LoginPage() {
     event.preventDefault();
     try {
       setLoading(true);
-      await login(username, password);
-      navigate('/movement', {replace: true});
+      const user=await login(username, password);
+      navigate(user.role==='USER'?'/count':'/movement', {replace: true});
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'เข้าสู่ระบบไม่สำเร็จ');
     } finally {
@@ -46,7 +46,7 @@ export default function LoginPage() {
       </form>
 
       {message && <div className="notice mt-4">{message}</div>}
-      <p>Supabase · เข้าด้วยอีเมลผู้ดูแล</p>
+      <p>Supabase · เข้าด้วยอีเมลที่ได้รับสิทธิ์</p>
     </section>
   </main>;
 }

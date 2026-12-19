@@ -312,12 +312,12 @@ export default function StockCountPage(){
         <section className="panel">
           <h2 className="section-title">จัดการรอบนับ</h2>
           <div className="grid gap-2">
-            <button className="btn-primary" onClick={()=>setFinishConfirm(true)} disabled={finishing}><CheckCircle2/>{finishing?'กำลังจบงาน...':'จบงานและเก็บประวัติ'}</button>
+{currentUser?.role!=='USER'&&<button className="btn-primary" onClick={()=>setFinishConfirm(true)} disabled={finishing}><CheckCircle2/>{finishing?'กำลังจบงาน...':'จบงานและเก็บประวัติ'}</button>}
             <button className="btn-secondary" onClick={doExport}><Download/>Export Excel</button>
             <button className="btn-secondary" onClick={doBackup}><Download/>Backup JSON</button>
             <button className="btn-secondary" onClick={() => document.getElementById('recent')?.scrollIntoView({behavior:'smooth'})}><History/>ดูประวัติการนับ</button>
             <button className="btn-secondary" onClick={() => location.assign('/movement')}><Plus/>เริ่มรอบนับใหม่</button>
-            <button className="btn-danger-outline" onClick={() => setClear(true)}><Trash2/>ล้างข้อมูลรอบปัจจุบัน</button>
+{currentUser?.role!=='USER'&&<button className="btn-danger-outline" onClick={() => setClear(true)}><Trash2/>ล้างข้อมูลรอบปัจจุบัน</button>}
           </div>
         </section>
         <ExportHistory/>

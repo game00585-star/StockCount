@@ -1,7 +1,7 @@
 import {db} from '../db/database';
 import type {CountSession,CountTransaction,ParsedMovement,ParsedProduct,ProductMasterRow} from '../types';
 import {createSessionNumber,enrichAllowanceWithProductMaster} from '../utils/stock';
-import {movementStart,queueDeletes, queueSync} from './supabaseSync';
+import {newRowId,movementStart,queueDeletes, queueSync} from './supabaseSync';
 import {getCurrentUser,verifyHistoryDeleteCredentials} from './authService';
 
 async function deleteSessionData(sessionId:number){
@@ -84,7 +84,7 @@ export const auditRepository={
     if(oldItemKeys.length)await queueDeletes(oldItemKeys.map(key=>({table:'countSessionItems',key})));
     queueSync(['countSessions','countSessionItems']);
   },
-  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){await db.countTransactions.add({...input,createdAt:new Date()});await db.countSessions.update(input.sessionId,{updatedAt:new Date()});queueSync(['countTransactions','countSessions']);},
+  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){await db.countTransactions.add({id:newRowId(),...input,createdAt:new Date()});await db.countSessions.update(input.sessionId,{updatedAt:new Date()});queueSync(['countTransactions','countSessions']);},
   async closeSession(sessionId:number){
     const session=await db.countSessions.get(sessionId);
     if(!session)throw new Error('ไม่พบรอบนับที่ต้องการจบงาน');
