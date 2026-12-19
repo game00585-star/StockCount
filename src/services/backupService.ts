@@ -1,7 +1,7 @@
 import Dexie from 'dexie';
 import {db} from '../db/database';
 import {getCurrentUser, type AuthUser} from './authService';
-import {queueFirestoreSync} from './firebaseSync';
+import {queueSync} from './supabaseSync';
 
 export const backupTableNames = ['products','allowanceImports','movementImports','movementItems','countSessions','countSessionItems','countTransactions','damagedCounts','movementDrafts','auditUsers','exportRecords'] as const;
 export type BackupTableName=typeof backupTableNames[number];
@@ -29,7 +29,7 @@ export function parseBackupText(text:string,fileName='backup.json'):BackupPrevie
   data.products.forEach((item,row)=>{if(!isRecord(item))throw new Error(`ข้อมูล products แถวที่ ${row+1} ไม่ถูกต้อง`);requireString(item,'productCode','products',row);requireString(item,'productName','products',row)});
   data.countSessions.forEach((item,row)=>{if(!isRecord(item))throw new Error(`ข้อมูล countSessions แถวที่ ${row+1} ไม่ถูกต้อง`);requireString(item,'sessionNumber','countSessions',row);requireString(item,'branchName','countSessions',row)});
   data.auditUsers.forEach((item,row)=>{if(!isRecord(item))throw new Error(`ข้อมูล auditUsers แถวที่ ${row+1} ไม่ถูกต้อง`);requireString(item,'username','auditUsers',row);if(!['ADMIN','USER'].includes(String(item.role)))throw new Error(`ผู้ใช้แถวที่ ${row+1} มีสิทธิ์ไม่ถูกต้อง`)});
-  if(!data.auditUsers.some(item=>(item as Record<string,unknown>).role==='ADMIN'))throw new Error('ไฟล์ Backup ไม่มีผู้ใช้สิทธิ์ Admin จึงไม่สามารถกู้คืนได้');
+  if(data.auditUsers.length&&!data.auditUsers.some(item=>(item as Record<string,unknown>).role==='ADMIN'))throw new Error('ไฟล์ Backup ไม่มีผู้ใช้สิทธิ์ Admin จึงไม่สามารถกู้คืนได้');
   ensureUnique(data.products,'productCode','products');ensureUnique(data.countSessions,'sessionNumber','countSessions');ensureUnique(data.auditUsers,'username','auditUsers');validateRelations(data);
   if(raw.version===1)data.exportRecords=data.exportRecords.map(item=>({...item as Record<string,unknown>,data:new ArrayBuffer(0)}));
   const exportedAt=typeof raw.exportedAt==='string'&&!Number.isNaN(Date.parse(raw.exportedAt))?raw.exportedAt:'';
@@ -41,9 +41,10 @@ export async function downloadJsonBackup(prefix='Audit_Stock_Backup'){const back
 export async function readBackupFile(file:File){if(file.size>100*1024*1024)throw new Error('ไฟล์ Backup มีขนาดเกิน 100 MB');return parseBackupText(await file.text(),file.name)}
 export async function restoreBackup(preview:BackupPreview,actor:AuthUser|undefined=getCurrentUser(),backupCurrent:()=>Promise<unknown>=()=>downloadJsonBackup('Audit_Stock_Before_Restore')){
   if(!actor||actor.role!=='ADMIN')throw new Error('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่กู้คืนข้อมูลได้');
+  ensureUnique(preview.document.data.auditUsers,'username','auditUsers');
   await backupCurrent();
   const tables=backupTableNames.map(name=>db.table(name));
   // Merge conservatively: existing permanent keys win. Never clear or silently replace the current database.
   await db.transaction('rw',tables,async()=>{for(const name of backupTableNames){const table=db.table(name),keyPath=table.schema.primKey.keyPath as string;for(const row of preview.document.data[name] as Record<string,unknown>[]){const key=row[keyPath];if(key!==undefined&&await table.get(key as string|number))continue;try{await table.add(row)}catch(error){if(!(error instanceof Dexie.ConstraintError))throw error}}}});
-  queueFirestoreSync([...backupTableNames.filter(name=>name!=='exportRecords')]);
+  queueSync([...backupTableNames.filter(name=>name!=='exportRecords')]);
 }

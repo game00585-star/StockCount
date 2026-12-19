@@ -1,7 +1,7 @@
-import {type FormEvent, useEffect, useState} from 'react';
+import {type FormEvent, useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {ShieldCheck} from 'lucide-react';
-import {DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME, ensureDefaultAdmin, login} from '../services/authService';
+import {login} from '../services/authService';
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -10,9 +10,7 @@ export default function LoginPage() {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    void ensureDefaultAdmin();
-  }, []);
+
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -38,7 +36,7 @@ export default function LoginPage() {
       </div>
 
       <form className="grid gap-4" onSubmit={submit}>
-        <label className="text-sm font-bold">User
+        <label className="text-sm font-bold">อีเมล
           <input className="input mt-1" value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" required/>
         </label>
         <label className="text-sm font-bold">Password
@@ -48,10 +46,7 @@ export default function LoginPage() {
       </form>
 
       {message && <div className="notice mt-4">{message}</div>}
-      <p className="mt-5 rounded-2xl bg-slate-50 p-4 text-xs leading-5 text-slate-600">
-        รหัสเริ่มต้น: <b>{DEFAULT_ADMIN_USERNAME}</b> / <b>{DEFAULT_ADMIN_PASSWORD}</b><br/>
-        หลังเข้าแล้วให้ไปเมนู “ผู้ใช้งาน” เพื่อสร้าง User ของแต่ละสาขา
-      </p>
+      <p>Supabase · เข้าด้วยอีเมลผู้ดูแล</p>
     </section>
   </main>;
 }

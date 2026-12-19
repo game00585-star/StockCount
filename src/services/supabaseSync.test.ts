@@ -1,0 +1,36 @@
+import 'fake-indexeddb/auto';
+import {it,expect,vi} from 'vitest';
+import {openCloud,closeCloud,queueComparison} from './supabaseSync';
+it('coalesces edits, retries offline and preserves changes on conflict',async()=>{
+  const cache=new Map<string,string>();
+  vi.stubGlobal('localStorage',{getItem:(k:string)=>cache.get(k)??null,setItem:(k:string,v:string)=>cache.set(k,v),removeItem:(k:string)=>cache.delete(k)});
+  vi.stubGlobal('navigator',{locks:{request:vi.fn((_a,_b,fn)=>fn(true))}});
+  vi.stubGlobal('window',{addEventListener:vi.fn(),removeEventListener:vi.fn()});
+  const el={style:{},setAttribute:vi.fn(),remove:vi.fn()};
+  vi.stubGlobal('document',{createElement:()=>el,getElementById:()=>el,body:{append:vi.fn()}});
+  const snapshot=Object.fromEntries('products allowanceImports movementImports movementItems countSessions countSessionItems countTransactions damagedCounts movementDrafts'.split(' ').map(k=>[k,[]]));
+  let writes=0;
+  const request=vi.fn(async(url:string,options:RequestInit)=>{
+    if(url.includes('/auth/'))return Response.json({user:{id:'dde14e3b-81ea-4b45-9ed7-c80ac3a490a5',app_metadata:{stock_role:'migration_admin'}},access_token:'test',expires_in:3600});
+    if(url.includes('stock_live'))return Response.json([{revision:'a',snapshot}]);
+    writes++;
+    if(writes===1)throw Error('offline');
+    return Response.json(writes===2?JSON.parse(String(options.body)).mutation:null);
+  });
+  vi.stubGlobal('fetch',request);
+  try{
+    await openCloud('test','test');
+    vi.useFakeTimers();
+    queueComparison();queueComparison();
+    await vi.advanceTimersByTimeAsync(710);
+    expect(writes).toBe(1);
+    expect(cache.has('stock-pilot-unsaved')).toBe(true);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(writes).toBe(2);
+    expect(cache.has('stock-pilot-unsaved')).toBe(false);
+    queueComparison();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(writes).toBe(3);
+    expect(cache.has('stock-pilot-unsaved')).toBe(true);
+  }finally{closeCloud();vi.useRealTimers();vi.unstubAllGlobals()}
+});

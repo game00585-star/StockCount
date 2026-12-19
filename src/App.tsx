@@ -1,12 +1,11 @@
 import {useEffect, useState} from 'react';
 import {Navigate, Route, Routes} from 'react-router-dom';
 import {AppLayout} from './components/AppLayout';
-import {ensureDefaultAdmin, getCurrentUser} from './services/authService';
+import {getCurrentUser} from './services/authService';
 import AllowanceImportPage from './pages/AllowanceImportPage';
 import LoginPage from './pages/LoginPage';
 import MovementImportPage from './pages/MovementImportPageV2';
 import StockCountPage from './pages/StockCountPage';
-import UserManagementPage from './pages/UserManagementPage';
 import BackupPage from './pages/BackupPage';
 import CountHistoryPage from './pages/CountHistoryPage';
 import DamagedCountPage from './pages/DamagedCountPage';
@@ -18,10 +17,7 @@ function RequireAuth() {
 
   useEffect(() => {
     const refresh = () => setSignedIn(!!getCurrentUser());
-    void ensureDefaultAdmin().finally(() => {
-      refresh();
-      setReady(true);
-    });
+    refresh(); setReady(true);
     window.addEventListener('audit-auth-changed', refresh);
     return () => window.removeEventListener('audit-auth-changed', refresh);
   }, []);
@@ -42,7 +38,6 @@ export default function App() {
       <Route path="/count-comparison" element={<CountComparisonPage/>}/>
       <Route path="/damaged-count" element={<DamagedCountPage/>}/>
       <Route path="/count-history" element={<CountHistoryPage/>}/>
-      <Route path="/users" element={<UserManagementPage/>}/>
       <Route path="/backup" element={<BackupPage/>}/>
     </Route>
     <Route path="*" element={<Navigate to="/movement" replace/>}/>

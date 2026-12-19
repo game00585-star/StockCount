@@ -1,7 +1,7 @@
 import {db} from '../db/database';
 import type {CountSession,CountTransaction,ParsedMovement,ParsedProduct,ProductMasterRow} from '../types';
 import {createSessionNumber,enrichAllowanceWithProductMaster} from '../utils/stock';
-import {deleteFirestoreRows, queueFirestoreSync} from './firebaseSync';
+import {queueDeletes, queueSync} from './supabaseSync';
 import {getCurrentUser,verifyHistoryDeleteCredentials} from './authService';
 
 async function deleteSessionData(sessionId:number){
@@ -10,21 +10,21 @@ async function deleteSessionData(sessionId:number){
   const damagedKeys=await db.damagedCounts.where('sessionId').equals(sessionId).primaryKeys();
   const exportKeys=await db.exportRecords.where('sessionId').equals(sessionId).primaryKeys();
   await db.transaction('rw',[db.countSessions,db.countSessionItems,db.countTransactions,db.damagedCounts,db.exportRecords],async()=>{await db.countSessionItems.where('sessionId').equals(sessionId).delete();await db.countTransactions.where('sessionId').equals(sessionId).delete();await db.damagedCounts.where('sessionId').equals(sessionId).delete();await db.exportRecords.where('sessionId').equals(sessionId).delete();await db.countSessions.delete(sessionId);});
-  await deleteFirestoreRows([
+  await queueDeletes([
     {table:'countSessions',key:sessionId},
     ...itemKeys.map(key=>({table:'countSessionItems',key})),
     ...transactionKeys.map(key=>({table:'countTransactions',key})),
     ...damagedKeys.map(key=>({table:'damagedCounts',key})),
     ...exportKeys.map(key=>({table:'exportRecords',key}))
   ]);
-  queueFirestoreSync(['countSessions','countSessionItems','countTransactions','damagedCounts']);
+  queueSync(['countSessions','countSessionItems','countTransactions','damagedCounts']);
 }
 
 export const auditRepository={
   async applyProductMaster(masterRows:ProductMasterRow[]){
     const products=await db.products.toArray(),now=new Date(),source:ParsedProduct[]=products.map((product,index)=>({row:index+2,productCode:product.productCode,productName:product.productName,unit:product.unit,categoryCode:product.categoryCode,categoryName:product.categoryName,barcode:product.barcode,unitPrice:product.unitPrice})),matched=enrichAllowanceWithProductMaster(source,masterRows).filter(row=>row.masterMatched),oldByCode=new Map(products.map(product=>[product.productCode,product]));
     if(matched.length)await db.products.bulkPut(matched.map(row=>({...oldByCode.get(row.productCode)!,barcode:row.barcode,unitPrice:row.unitPrice,updatedAt:now})));
-    if(matched.length)queueFirestoreSync(['products']);
+    if(matched.length)queueSync(['products']);
     return matched.length;
   },
   async saveAllowance(fileName:string,rows:ParsedProduct[],by='ผู้ใช้งาน'){
@@ -33,7 +33,7 @@ export const auditRepository={
       await db.products.bulkPut(valid.map(r=>({productCode:r.productCode,productName:r.productName,unit:r.unit,categoryCode:r.categoryCode,categoryName:r.categoryName,barcode:r.barcode,unitPrice:r.unitPrice,isActive:true,createdAt:now,updatedAt:now})));
       await db.allowanceImports.add({fileName,totalRows:rows.length,insertedCount:rows.filter(r=>r.status==='insert').length,updatedCount:rows.filter(r=>r.status==='update').length,skippedCount:rows.filter(r=>r.status==='skip').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by});
     });
-    queueFirestoreSync(['products','allowanceImports']);
+    queueSync(['products','allowanceImports']);
   },
   async clearAllowance(){
     if(getCurrentUser()?.role!=='ADMIN')throw new Error('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ลบข้อมูล Allowance ได้');
@@ -41,17 +41,17 @@ export const auditRepository={
       await db.products.clear();
       await db.allowanceImports.clear();
     });
-    await deleteFirestoreRows([{table:'products',key:'*'},{table:'allowanceImports',key:'*'}]);
+    await queueDeletes([{table:'products',key:'*'},{table:'allowanceImports',key:'*'}]);
   },
   async deleteAllowanceImport(importId:number){
     if(getCurrentUser()?.role!=='ADMIN')throw new Error('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ลบประวัติ Import ได้');
     await db.allowanceImports.delete(importId);
-    await deleteFirestoreRows([{table:'allowanceImports',key:importId}]);
+    await queueDeletes([{table:'allowanceImports',key:importId}]);
   },
   async createSession(data:Pick<CountSession,'branchName'|'countDate'|'auditorName'|'note'>):Promise<number>{
     const now=new Date(),today=await db.countSessions.filter(s=>new Date(s.createdAt).toDateString()===now.toDateString()).count();
     const id=Number(await db.countSessions.add({...data,sessionNumber:createSessionNumber(now,today+1),status:'ACTIVE',createdBy:data.auditorName,createdAt:now,updatedAt:now}));
-    queueFirestoreSync(['countSessions']);return id;
+    queueSync(['countSessions']);return id;
   },
   async addMovement(fileName:string,rows:ParsedMovement[],session:CountSession,by:string){
     const now=new Date();
@@ -65,7 +65,7 @@ export const auditRepository={
       }
       await db.countSessions.update(session.id!,{itemSource:'MOVEMENT',movementImportId:importId,movementFileName:fileName,updatedAt:now});
       return importId;
-    });queueFirestoreSync(['movementImports','movementItems','countSessionItems','countSessions']);return importId;
+    });queueSync(['movementImports','movementItems','countSessionItems','countSessions']);return importId;
   },
   async useAllowanceForSession(sessionId:number,productCount:number){
     const session=await db.countSessions.get(sessionId);
@@ -80,26 +80,26 @@ export const auditRepository={
       await db.countSessionItems.where('sessionId').equals(sessionId).delete();
       await db.countSessions.update(sessionId,{itemSource:'ALLOWANCE',allowanceProductCount:productCount,allowanceReferencedAt:now,movementImportId:undefined,movementFileName:undefined,updatedAt:now});
     });
-    if(oldItemKeys.length)await deleteFirestoreRows(oldItemKeys.map(key=>({table:'countSessionItems',key})));
-    queueFirestoreSync(['countSessions','countSessionItems']);
+    if(oldItemKeys.length)await queueDeletes(oldItemKeys.map(key=>({table:'countSessionItems',key})));
+    queueSync(['countSessions','countSessionItems']);
   },
-  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){await db.countTransactions.add({...input,createdAt:new Date()});await db.countSessions.update(input.sessionId,{updatedAt:new Date()});queueFirestoreSync(['countTransactions','countSessions']);},
+  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){await db.countTransactions.add({...input,createdAt:new Date()});await db.countSessions.update(input.sessionId,{updatedAt:new Date()});queueSync(['countTransactions','countSessions']);},
   async closeSession(sessionId:number){
     const session=await db.countSessions.get(sessionId);
     if(!session)throw new Error('ไม่พบรอบนับที่ต้องการจบงาน');
     if(session.status==='CLOSED')return;
     await db.countSessions.update(sessionId,{status:'CLOSED',updatedAt:new Date()});
-    queueFirestoreSync(['countSessions']);
+    queueSync(['countSessions']);
   },
   async clearSession(sessionId:number){
     const itemKeys=await db.countSessionItems.where('sessionId').equals(sessionId).primaryKeys();
     const transactionKeys=await db.countTransactions.where('sessionId').equals(sessionId).primaryKeys();
     await db.transaction('rw',db.countSessionItems,db.countTransactions,async()=>{await db.countSessionItems.where('sessionId').equals(sessionId).delete();await db.countTransactions.where('sessionId').equals(sessionId).delete();});
-    await deleteFirestoreRows([
+    await queueDeletes([
       ...itemKeys.map(key=>({table:'countSessionItems',key})),
       ...transactionKeys.map(key=>({table:'countTransactions',key}))
     ]);
-    queueFirestoreSync(['countSessionItems','countTransactions']);
+    queueSync(['countSessionItems','countTransactions']);
   },
   async deleteSession(sessionId:number){
     const session=await db.countSessions.get(sessionId);

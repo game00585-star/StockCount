@@ -1,9 +1,9 @@
 import {useEffect,useState} from 'react';
-import {ClipboardList,DatabaseBackup,FileClock,FileSpreadsheet,GitCompareArrows,LogOut,Menu,PackageCheck,PackageX,ShieldCheck,Users,X} from 'lucide-react';
+import {ClipboardList,DatabaseBackup,FileClock,FileSpreadsheet,GitCompareArrows,LogOut,Menu,PackageCheck,PackageX,ShieldCheck,X} from 'lucide-react';
 import {NavLink,Outlet,useNavigate} from 'react-router-dom';
 import {branchListText,getCurrentUser,logout} from '../services/authService';
 const baseLinks=[['/allowance','ไฟล์ Allowance',FileSpreadsheet],['/movement','ไฟล์รายการเคลื่อนไหว',ClipboardList],['/count','นับสต็อก',PackageCheck],['/count-comparison','เทียบยอดนับ',GitCompareArrows],['/damaged-count','นับสินค้าเสื่อมสภาพ',PackageX],['/count-history','ประวัติการนับสินค้า',FileClock]] as const;
-function usePrimaryLinks(){const user=getCurrentUser();return user?.role==='ADMIN'?[...baseLinks,['/users','ผู้ใช้งาน',Users] as const]:baseLinks}
+function usePrimaryLinks(){return baseLinks}
 function useAllLinks(){return[...usePrimaryLinks(),['/backup','สำรองและกู้คืน',DatabaseBackup] as const]}
 function UserSummary({onLogout}:{onLogout:()=>void}){const user=getCurrentUser();return <div className="user-summary"><b>{user?.displayName||user?.username}</b><span>สิทธิ์: {user?.role}</span><span>สาขา: {branchListText(user)}</span><button onClick={onLogout}><LogOut size={17}/>ออกจากระบบ</button></div>}
 export function DesktopSidebar(){const navigate=useNavigate(),links=useAllLinks(),doLogout=()=>{logout();navigate('/login',{replace:true})};return <aside className="desktop-sidebar"><div className="brand"><span><ShieldCheck/></span><div><b>Audit Stock</b><small>COUNT CONTROL</small></div></div><nav aria-label="เมนูหลัก">{links.map(([to,label,Icon])=><NavLink key={to} to={to} className={({isActive})=>`nav-link ${isActive?'nav-active':''}`}><Icon size={21}/>{label}</NavLink>)}</nav><UserSummary onLogout={doLogout}/></aside>}
