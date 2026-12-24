@@ -1,7 +1,8 @@
+import {stockEvents} from './stockEvents';
 import {db,selectDatabase} from '../db/database';
 const host='https://tcnxnbjbjcvdlmluefmv.supabase.co';
 const apikey='sb_publishable_5wMC3oU_9HFEH5-BizBXbw_3sBfnuC-';
-const tables=['products','allowanceImports','movementImports','movementItems','countSessions','countSessionItems','countTransactions','damagedCounts','movementDrafts'];
+const tables=['products','allowanceImports','movementImports','movementItems','countSessions','countSessionItems','countTransactions','damagedCounts','movementDrafts','reportPrices'];
 let prefix='pilot-audit-count-comparison-v1-';
 let pending='stock-pilot-unsaved', base='stock-live-base', flight='stock-live-flight';
 const endpoint='/rest/v1/stock_live?limit=1';
@@ -12,7 +13,7 @@ type Profile={role:'ADMIN'|'AUDITOR'|'USER';branches:string[];name:string;revisi
 export function userScope(){return account&&account!==owner?account+':':''}
 export function currentId(){return account}
 export function newRowId(){
-  return account&&account!==owner?Number.parseInt(crypto.randomUUID().replaceAll('-','').slice(0,12),16)+1000000000:undefined;
+  return account?Number.parseInt(crypto.randomUUID().replaceAll('-','').slice(0,12),16)+1000000000:undefined;
 }
 export async function manageUsers(body:object){
   if(!token)throw Error('กรุณาเข้าสู่ระบบ');
@@ -58,7 +59,59 @@ async function readSection(section:string,imports:number[]|null=null){
   if(section!=='main'&&row.revision!==localStorage.getItem(base))throw Error(conflict);
   return row;
 }
+export function health(){
+  return {message:lastMessage,connected,split,waiting:Object.keys(queued()),blocked:!!blockedRevision,online:navigator.onLine};
+}
+export function retryCloud(){
+  blockedRevision=null;
+  schedule(0);checkLive();
+}
+export function comparisonPrefix(){return prefix}
+const sharedPrefix='pilot-audit-count-comparison-v1-';
+function comparisonsOnDevice(){
+  return Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>[sharedPrefix+k.slice(prefix.length),localStorage.getItem(k)]));
+}
+function deviceKey(key:string){return prefix+key.slice(sharedPrefix.length)}
+export async function cloudFile(folder:string,name:string,body?:Blob){
+  if(!token||!/^([0-9]+|backup)$/.test(folder)||!/^[a-zA-Z0-9_.-]+$/.test(name)||name.includes('..'))throw Error('ชื่อไฟล์ไม่ถูกต้อง');
+  const epoch=generation;
+  await exclusive(async()=>{if(epoch===generation)await fresh(epoch)});
+  if(epoch!==generation)throw Error('บัญชีเปลี่ยนแล้ว');
+  const res=await fetch(host+storage+(body?'':'authenticated/')+'stock-files/'+owner+'/'+folder+'/'+name,{
+    method:body?'POST':'GET',body,signal:AbortSignal.timeout(90000),cache:'no-store',
+    headers:{apikey,Authorization:'Bearer '+token}
+  });
+  if(!res.ok)throw Error('ไฟล์ออนไลน์ไม่สำเร็จ '+res.status+' · ตรวจสิทธิ์และ SQL 06');
+  return res.blob();
+}
+export async function listCloudFiles(folder:string){
+  const epoch=generation;
+  if(!token||!/^([0-9]+|backup)$/.test(folder))throw Error('กรุณาเข้าสู่ระบบ');
+  await exclusive(async()=>{if(epoch===generation)await fresh(epoch)});
+  if(epoch!==generation)throw Error('บัญชีเปลี่ยนแล้ว');
+  return await api('/storage/v1/object/list/stock-files',{prefix:owner+'/'+folder+'/',limit:100,sortBy:{column:'created_at',order:'desc'}}) as {name:string;created_at:string}[];
+}
+export async function loadPictures<T extends {id?:number;photoDataUrl:string}>(rows:T[],progress?:(row:T)=>void){
+  const output=rows.slice();
+  let cursor=0;
+  const epoch=generation;
+  await Promise.all(Array.from({length:Math.min(4,rows.length)},async()=>{
+    while(cursor<rows.length){
+      const i=cursor++,row=rows[i];
+      if(epoch!==generation)throw Error('บัญชีเปลี่ยนแล้ว');
+      try{
+        const [resolved]=await resolvePhotos([row]);
+        output[i]=resolved;
+      }catch{output[i]={...row,photoDataUrl:''}}
+      progress?.(output[i]);
+    }
+  }));
+  return output;
+}
 export async function resolvePhotos<T extends {id?:number;photoDataUrl:string}>(rows:T[]){
+  const epoch=generation;
+  if(token&&Date.now()>=expires)await exclusive(async()=>{if(epoch===generation)await fresh(epoch)});
+  if(epoch!==generation)throw Error('บัญชีเปลี่ยนแล้ว');
   const legacy=rows.filter(r=>r.photoDataUrl.startsWith('legacy:'));
   const old=legacy.length?(await readSection('photos',legacy.map(r=>Number(r.id)))).data.damagedCounts:{};
   const result:T[]=[];
@@ -68,7 +121,7 @@ export async function resolvePhotos<T extends {id?:number;photoDataUrl:string}>(
     if(value?.startsWith('storage:')){
       const path=value.slice(8);
       if(!path.startsWith(owner+'/'))throw Error('เส้นทางภาพไม่ถูกต้อง');
-      const res=await fetch(host+storage+'authenticated/stock-photos/'+path,{headers:{apikey,Authorization:'Bearer '+token}});
+      const res=await fetch(host+storage+'authenticated/stock-photos/'+path,{signal:AbortSignal.timeout(20000),headers:{apikey,Authorization:'Bearer '+token}});
       if(!res.ok)throw Error('โหลดภาพไม่ได้ '+res.status);
       const blob=await res.blob();
       value=await new Promise<string>((resolve,reject)=>{
@@ -100,9 +153,8 @@ export async function loadMovements(branch?:string){
   });
 }
 export async function movementStart(){
-  if(!split)return 0;
-  const last=await db.movementItems.orderBy('id').last();
-  return Math.max(Number(await meta().get('maxId')||0),last?.id||0)+1;
+  if(account)return newRowId()!;
+  return 0;
 }
 async function makePatch(changes:Index){
   const patch:Record<string,Index>={};
@@ -110,6 +162,7 @@ async function makePatch(changes:Index){
     const before=await meta().get(name)||{};
     const after=Array.isArray(rows)?indexRows(name,rows):rows as Index;
     const delta=diffRows(before,after);
+    if(name==='comparisons')for(const k of Object.keys(delta))if(!k.startsWith(sharedPrefix)||delta[k]===null)delete delta[k];
     if(name==='damagedCounts'){
       for(const item of Object.values(delta)){
         const row=item as Row;
@@ -147,7 +200,8 @@ let token='', refresh='', expires=0, busy=false, generation=0, retry=2000;
 let timer:ReturnType<typeof setTimeout>;
 function status(value:string){
   const el=document.getElementById('cloud-status');
-  if(el)el.textContent=value;
+  lastMessage=value;
+  if(el)el.textContent=(connected?'● สด · ':'')+value;
 }
 async function api(path:string,body?:unknown){
   const res=await fetch(host+path,{method:body?'POST':'GET',cache:'no-store',redirect:'error',
@@ -164,6 +218,7 @@ export async function authenticate(email:string,password:string){
 }
 function session(auth:{access_token:string;refresh_token:string;expires_in:number}){
   token=auth.access_token;refresh=auth.refresh_token;expires=Date.now()+auth.expires_in*1000-60000;
+  events?.refresh();
 }
 function schedule(delay=700){
   clearTimeout(timer);
@@ -197,11 +252,12 @@ function acknowledge(id:string,sent:Record<string,string>){
   if(Object.keys(changes).length)localStorage.setItem(pending,JSON.stringify(changes));
   else localStorage.removeItem(pending);
   localStorage.removeItem(flight);
+  blockedRevision=null;
   retry=2000;
   status(localStorage.getItem(pending)?'รอส่งรายการใหม่':'บันทึกบน Supabase แล้ว');
 }
 const conflict='ข้อมูลอีกเครื่องเปลี่ยนแล้ว · หยุดส่งเพื่อกันทับ กรุณาสำรองงานเครื่องนี้';
-async function flush(){
+async function sendPending(){
   if(!token||busy||!localStorage.getItem(pending))return;
   const epoch=generation;
   busy=true;
@@ -218,29 +274,53 @@ async function flush(){
       const head=account===owner?(await api(endpoint+'&select=revision'))[0]:await api('/rest/v1/rpc/stock_access',{});
       if(epoch!==generation)return;
       const prior=JSON.parse(last);
+      if(split&&head.revision===localStorage.getItem(base)){
+        const saved=await meta().get('outgoing');
+        if(saved?.id===prior.id){
+          const confirmed=await api('/rest/v1/rpc/stock_patch_v3',{base:head.revision,mutation:prior.id,changes:saved.patch});
+          if(epoch!==generation)return;
+          if(confirmed===prior.id){await finishPatch(prior.id);acknowledge(prior.id,prior.sent);return}
+          if(confirmed!==null)throw Error(conflict);
+          await pull(epoch);
+          if(epoch===generation)localStorage.removeItem(flight);
+          return;
+        }
+      }
       if(head.revision===prior.id){if(split)await finishPatch(prior.id);acknowledge(prior.id,prior.sent);return}
-      if(head.revision!==localStorage.getItem(base))throw Error(conflict);
+      if(head.revision!==localStorage.getItem(base)){
+        if(!split)throw Error(conflict);
+        await pull(epoch);
+        if(epoch!==generation)return;
+        localStorage.removeItem(flight);
+      }
     }
     const sent=queued(),changes:Record<string,unknown>={};
     const keys=Object.keys(sent).filter(t=>tables.includes(t));
     if(keys.length)await db.transaction('r',keys.map(t=>db.table(t)),async()=>{
       for(const t of keys)changes[t]=await db.table(t).toArray();
     });
-    if(sent.comparisons)changes.comparisons=Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>[k,localStorage.getItem(k)]));
+    if(sent.comparisons)changes.comparisons=comparisonsOnDevice();
     if(epoch!==generation)return;
     const id=crypto.randomUUID();
+    const baseAtStart=localStorage.getItem(base);
     const patch=split?await makePatch(changes):undefined;
     if(epoch!==generation)return;
+    if(baseAtStart!==localStorage.getItem(base))throw Error(conflict);
     if(split)await meta().put({id,patch},'outgoing');
     localStorage.setItem(flight,JSON.stringify({id,sent}));
-    const result=await api('/rest/v1/rpc/'+(split?'stock_patch_v3':'stock_save'),{base:localStorage.getItem(base),mutation:id,changes:patch??changes});
+    const result=await api('/rest/v1/rpc/'+(split?'stock_patch_v3':'stock_save'),{base:baseAtStart,mutation:id,changes:patch??changes});
     if(epoch!==generation)return;
-    if(result!==id)throw Error(conflict);
+    if(result!==id){
+      if(!split||result!==null)throw Error(conflict);
+      await pull(epoch);
+      return;
+    }
     if(split)await finishPatch(id);
     else await meta().put(id,'revision');
     acknowledge(id,sent);
   }catch(e){
     const blocked=e instanceof Error&&e.message===conflict;
+    if(blocked)blockedRevision=localStorage.getItem(pending);
     next=blocked?-1:retry;
     retry=Math.min(60000,retry*2);
     status(blocked?conflict:'ยังไม่ซิงก์ · เก็บในเครื่องและลองใหม่อัตโนมัติ '+(e instanceof Error?e.message:''));
@@ -249,17 +329,124 @@ async function flush(){
     if(next>=0&&token&&localStorage.getItem(pending))schedule(next);
   }
 }
-let release:(()=>void)|undefined;
-async function lock(){
-  if(!navigator.locks)throw Error('กรุณาเปิดผ่าน HTTPS หรือ localhost');
-  await new Promise<void>((resolve,reject)=>{
-    void navigator.locks.request('stock-live',{ifAvailable:true},held=>{
-      if(!held){reject(Error('กรุณาปิดแท็บ StockCount อื่นก่อน'));return}
-      return new Promise<void>(done=>{release=done;resolve()});
-    }).catch(reject);
-  });
+let events:ReturnType<typeof stockEvents>|undefined;
+let connected=false,again=false;
+let lastMessage='';
+function checkLive(){
+  if(polling){again=true;return}
+  void poll();
 }
-function online(){schedule(0)}
+function setConnected(value:boolean){
+  connected=value;
+  status(lastMessage);
+}
+let pollTimer:ReturnType<typeof setInterval>;
+let permissionsKey='';
+let polling=false;
+let blockedRevision:string|null=null;
+function exclusive<T>(fn:()=>Promise<T>){
+  return navigator.locks.request('stock-sync:'+account,{mode:'exclusive'},fn);
+}
+function flush(){
+  const epoch=generation;
+  return exclusive(async()=>{if(epoch===generation)await sendPending()});
+}
+async function fresh(epoch:number){
+  if(Date.now()<expires)return;
+  const auth=await api('/auth/v1/token?grant_type=refresh_token',{refresh_token:refresh});
+  if(epoch===generation)session(auth);
+}
+export function mergeRemote(before:Index,local:Index,remote:Index,kind:string){
+  const changes=diffRows(before,remote);
+  const edits=diffRows(before,local);
+  for(const key of Object.keys(changes)){
+    if(!Object.hasOwn(edits,key)||JSON.stringify(edits[key])===JSON.stringify(changes[key]))continue;
+    if(kind==='countSessions'&&edits[key]&&changes[key]){
+      const a={...edits[key] as Row},b={...changes[key] as Row};
+      delete a.updatedAt;delete b.updatedAt;
+      if(JSON.stringify(a)===JSON.stringify(b))continue;
+    }
+    throw Error(conflict);
+  }
+  return changes;
+}
+async function pull(epoch:number){
+  const previous=localStorage.getItem(base);
+  const row=await readSection('main');
+  if(epoch!==generation||previous!==localStorage.getItem(base))return;
+  const snapshots=row.data;
+  const compare=Object.fromEntries(Object.entries(snapshots.comparisons||{}).filter(([k])=>k.startsWith(sharedPrefix)));
+  const readComparisons=comparisonsOnDevice;
+  const initial=readComparisons();
+  let comparisons:Index={};
+  const names=tables.filter(t=>t!=='movementItems');
+  await db.transaction('rw',[...names.map(t=>db.table(t)),meta()],async()=>{
+    comparisons=mergeRemote(await meta().get('comparisons')||{},initial,compare,'comparisons');
+    for(const t of names){
+      const next=snapshots[t]||{};
+      revive(next);
+      const table=db.table(t);
+      const before=await meta().get(t)||{};
+      if(JSON.stringify(before)===JSON.stringify(next))continue;
+      const local=indexRows(t,await table.toArray());
+      const delta=mergeRemote(before,local,next,t);
+      const remove=[],put=[];
+      for(const [key,value] of Object.entries(delta)){
+        if(value===null)remove.push(t==='products'||t==='movementDrafts'||t==='reportPrices'?key:Number(key));
+        else put.push(value);
+      }
+      if(remove.length)await table.bulkDelete(remove);
+      if(put.length)await table.bulkPut(put);
+      await meta().put(next,t);
+    }
+    if(epoch!==generation||JSON.stringify(initial)!==JSON.stringify(readComparisons()))throw Error(conflict);
+    await meta().put(compare,'comparisons');
+    await meta().put(row.maxId||0,'maxId');
+    await meta().put(row.revision,'revision');
+  });
+  if(epoch!==generation)return;
+  for(const [key,value] of Object.entries(comparisons)){
+    if(!key.startsWith(sharedPrefix)||localStorage.getItem(deviceKey(key))!==(initial[key]??null))continue;
+    if(typeof value==='string')localStorage.setItem(deviceKey(key),value);
+    else if(value===null)localStorage.removeItem(deviceKey(key));
+  }
+  localStorage.setItem(base,row.revision);
+  if(Object.keys(comparisons).length)window.dispatchEvent(new Event('stock-comparisons'));
+  if(!localStorage.getItem(pending))status('อัปเดตจาก Supabase แล้ว');
+}
+async function poll(){
+  if(!token||!split||polling||document.hidden)return;
+  const epoch=generation;
+  polling=true;
+  try{
+    await exclusive(async()=>{
+      if(epoch!==generation)return;
+      await fresh(epoch);
+      if(epoch!==generation)return;
+      const head=await api('/rest/v1/rpc/stock_access',{});
+      if(epoch!==generation)return;
+      if(!head?.revision||JSON.stringify([head.role,head.branches])!==permissionsKey){
+        status('สิทธิ์เปลี่ยน กรุณาเข้าสู่ระบบใหม่');
+        location.reload();
+        return;
+      }
+      if(localStorage.getItem(pending)){
+        if(blockedRevision!==localStorage.getItem(pending))schedule(0);
+        return;
+      }
+      if(head.revision!==localStorage.getItem(base))await pull(epoch);
+    });
+  }catch(e){
+    if(epoch===generation)status(e instanceof Error&&e.message===conflict?conflict:'ยังไม่อัปเดตจาก Supabase · กำลังลองใหม่');
+  }finally{polling=false;if(again){again=false;checkLive()}}
+}
+function online(){void poll();if(!split)schedule(0)}
+function storageChange(e:StorageEvent){
+  if(e.key===pending){
+    if(e.newValue)schedule();
+    else if(!localStorage.getItem(pending))status('อีกแท็บส่งข้อมูลแล้ว');
+  }
+}
 function warn(event:BeforeUnloadEvent){
   if(localStorage.getItem(pending)){event.preventDefault();event.returnValue=true}
 }
@@ -268,17 +455,18 @@ async function readMain(head:{split_ready?:boolean}){
     const row=await readSection('main');
     split=true;
     const snapshot:Record<string,unknown>=Object.fromEntries(tables.map(t=>[t,Object.values(row.data[t]||{})]));
-    snapshot.comparisons=row.data.comparisons||{};
+    snapshot.comparisons=Object.fromEntries(Object.entries(row.data.comparisons||{}).filter(([k])=>k.startsWith(sharedPrefix)));
     revive(snapshot);
     return {...row,snapshot};
   }
   split=false;
   const [row]=await api(endpoint);
+  row.snapshot.reportPrices??=[];
   revive(row.snapshot);
   return row;
 }
 export async function openCloud(email:string,password:string){
-  await lock();
+  if(!navigator.locks)throw Error('กรุณาเปิดผ่าน HTTPS หรือ localhost');
   try{
     const auth=await authenticate(email,password);
     session(auth);
@@ -286,11 +474,14 @@ export async function openCloud(email:string,password:string){
     const root=account===owner&&auth.user.app_metadata?.stock_role==='migration_admin';
     const profile:Profile=root?{role:'ADMIN',branches:['*'],name:'ผู้ดูแล Supabase',revision:''}:await api('/rest/v1/rpc/stock_access',{});
     if(!profile?.role||!Array.isArray(profile.branches))throw Error('บัญชีถูกปิดหรือยังไม่ได้รับสิทธิ์');
+    return await exclusive(async()=>{
     const scope=userScope();
     pending=scope+'stock-pilot-unsaved';base=scope+'stock-live-base';flight=scope+'stock-live-flight';
     recordsKey=scope+'stock-records-v3';prefix=scope+'pilot-audit-count-comparison-v1-';
     selectDatabase(scope);
     const permissions=JSON.stringify([profile.role,profile.branches]);
+    blockedRevision=null;
+    permissionsKey=permissions;
     const changed=!root&&await meta().get('permissions')!==permissions;
     if(changed&&localStorage.getItem(pending))throw Error('สิทธิ์เปลี่ยนและมีงานค้าง กรุณาติดต่อผู้ดูแล');
     split=localStorage.getItem(recordsKey)==='yes';
@@ -302,7 +493,11 @@ export async function openCloud(email:string,password:string){
       if(!head?.revision)throw Error('ไม่พบข้อมูลบัญชี');
       const cached=await meta().get('revision');
       if(changed||cached!==head.revision||localStorage.getItem(base)!==head.revision){
+        if(split&&!changed&&cached&&cached===localStorage.getItem(base)&&head.split_ready){
+          await pull(generation);
+        }else{
         const row=await readMain(head);
+        if(localStorage.getItem(pending))throw Error(conflict);
         const snapshot=row.snapshot;
         if(!tables.every(t=>Array.isArray(snapshot?.[t])))throw Error('ข้อมูลไม่ครบ');
         localStorage.removeItem(base);
@@ -320,10 +515,11 @@ export async function openCloud(email:string,password:string){
           await meta().put(row.revision,'revision');
         });
         for(const k of Object.keys(localStorage))if(k.startsWith(prefix))localStorage.removeItem(k);
-        for(const [k,v] of Object.entries(snapshot.comparisons||{}))if(k.startsWith(prefix)&&typeof v==='string')localStorage.setItem(k,v);
+        for(const [k,v] of Object.entries(snapshot.comparisons||{}))if(k.startsWith(sharedPrefix)&&typeof v==='string')localStorage.setItem(deviceKey(k),v);
         localStorage.setItem(recordsKey,split?'yes':'no');
         localStorage.setItem(base,row.revision);
         localStorage.removeItem(flight);
+        }
       }
     }
     const el=document.createElement('div');
@@ -333,15 +529,26 @@ export async function openCloud(email:string,password:string){
     status(localStorage.getItem(pending)?'กำลังส่งงานค้าง':'Supabase · บันทึกอัตโนมัติ');
     window.addEventListener('online',online);
     window.addEventListener('beforeunload',warn);
-    schedule(0);
+    if(localStorage.getItem(pending))schedule(0);
+    window.addEventListener('focus',online);
+    window.addEventListener('storage',storageChange);
+    window.addEventListener('visibilitychange',online);
+    let ticks=0;
+    if(split&&typeof WebSocket!=='undefined')events=stockEvents(host,apikey,()=>token,checkLive,setConnected);
+    pollTimer=setInterval(()=>{if(!connected||++ticks>=3){ticks=0;checkLive()}},5000);
     return profile;
+    });
   }catch(error){closeCloud();throw error}
 }
 export function closeCloud(){
   generation++;
   account='';split=false;token=refresh='';
   clearTimeout(timer);
-  release?.();release=undefined;
+  events?.stop();events=undefined;connected=false;again=false;
+  clearInterval(pollTimer);
+  window.removeEventListener('focus',online);
+  window.removeEventListener('storage',storageChange);
+  window.removeEventListener('visibilitychange',online);
   window.removeEventListener('online',online);
   window.removeEventListener('beforeunload',warn);
   document.getElementById('cloud-status')?.remove();
