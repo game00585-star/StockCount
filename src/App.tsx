@@ -21,17 +21,14 @@ function RequireAuth() {
     window.addEventListener('stock-branch',change);
     return ()=>window.removeEventListener('stock-branch',change);
   },[]);
-  const [ready, setReady] = useState(false);
   const [signedIn, setSignedIn] = useState(!!getCurrentUser());
 
   useEffect(() => {
     const refresh = () => setSignedIn(!!getCurrentUser());
-    refresh(); setReady(true);
     window.addEventListener('audit-auth-changed', refresh);
     return () => window.removeEventListener('audit-auth-changed', refresh);
   }, []);
 
-  if (!ready) return <div className="grid min-h-screen place-items-center text-sm text-slate-500">กำลังเตรียมระบบผู้ใช้งาน...</div>;
   if (!signedIn) return <Navigate to="/login" replace/>;
   const role=getCurrentUser()?.role;
   const path=pathname.toLowerCase().replace(/\/+$/,'');
