@@ -23,13 +23,22 @@ const storageKey=(sessionId:number)=>`${userScope()}pilot-audit-count-comparison
 const readStored=(sessionId?:number)=>{if(!sessionId)return undefined;try{return JSON.parse(localStorage.getItem(storageKey(sessionId))||'null') as StoredComparison|null||undefined}catch{return undefined}};
 
 export default function CountComparisonPage(){
-  const user=getCurrentUser(),selectedSessionId=Number(localStorage.getItem('audit-selected-session'))||undefined;
+  const user=getCurrentUser(),selectedSessionId=Number(sessionStorage.getItem('audit-selected-session'))||undefined;
   const session=useLiveQuery(async()=>{if(selectedSessionId){const selected=await db.countSessions.get(selectedSessionId);if(selected?.status==='ACTIVE'&&canAccessBranch(user,selected.branchName))return selected}const active=await db.countSessions.where('status').equals('ACTIVE').toArray();return filterSessionsByUser(active,user).at(-1)},[selectedSessionId,user?.username]);
   const storedItems=useLiveQuery(()=>session?.id?db.countSessionItems.where('sessionId').equals(session.id).toArray():[],[session?.id])||[],products=useLiveQuery(()=>db.products.toArray(),[])||[],transactions=useLiveQuery(()=>session?.id?db.countTransactions.where('sessionId').equals(session.id).toArray():[],[session?.id])||[];
   const items=useMemo(()=>resolveSessionItems(session,storedItems,products),[session,storedItems,products]);
   const [managerRows,setManagerRows]=useState<ManagerCountRow[]>(),[fileName,setFileName]=useState<string>(),[overrides,setOverrides]=useState<Overrides>(),[toast,setToast]=useState(''),[processing,setProcessing]=useState(false),[query,setQuery]=useState(''),[categoryFilter,setCategoryFilter]=useState('ALL'),[statusFilter,setStatusFilter]=useState<CountComparisonRow['status']|'ALL'>('DIFFERENT'),[edit,setEdit]=useState<EditCell>(),[clearOpen,setClearOpen]=useState(false),[pageSize,setPageSize]=usePageSize(),[page,setPage]=useState(1);
   const inputRef=useRef<HTMLInputElement>(null);
-  const stored=useMemo(()=>readStored(session?.id),[session?.id]),activeManagerRows=managerRows??stored?.managerRows??[],activeFileName=fileName??stored?.fileName??'',activeOverrides=overrides??stored?.overrides??{};
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>{
+    const update=(e:Event)=>{
+      if(e instanceof StorageEvent&&e.key!==storageKey(session?.id||0))return;
+      setManagerRows(undefined);setFileName(undefined);setOverrides(undefined);setRevision(v=>v+1);
+    };
+    window.addEventListener('storage',update);window.addEventListener('stock-comparisons',update);
+    return ()=>{window.removeEventListener('storage',update);window.removeEventListener('stock-comparisons',update)};
+  },[session?.id]);
+  const stored=useMemo(()=>readStored(session?.id),[session?.id,revision]),activeManagerRows=managerRows??stored?.managerRows??[],activeFileName=fileName??stored?.fileName??'',activeOverrides=overrides??stored?.overrides??{};
   const rows=useMemo(()=>{if(!activeFileName&&!activeManagerRows.length&&!Object.keys(activeOverrides).length)return[];return compareCounts(items,transactions,activeManagerRows).map(row=>{const override=activeOverrides[row.productCode];if(!override)return row;const auditTotal=override.auditTotal??row.auditTotal,managerTotal=override.managerTotal??row.managerTotal,difference=auditTotal-managerTotal;return{...row,auditTotal,managerTotal,difference,status:Math.abs(difference)<.0005?'MATCH' as const:'DIFFERENT' as const}}).filter(row=>row.auditTotal!==0||row.managerTotal!==0)},[items,transactions,activeManagerRows,activeFileName,activeOverrides]);
   const comparisonRows=useMemo(()=>rows.filter(row=>row.auditTotal!==0||row.managerTotal!==0),[rows]);
   const summary=useMemo(()=>({match:comparisonRows.filter(row=>row.status==='MATCH').length,different:comparisonRows.filter(row=>row.status==='DIFFERENT').length,auditOnly:comparisonRows.filter(row=>row.status==='AUDIT_ONLY').length,managerOnly:comparisonRows.filter(row=>row.status==='MANAGER_ONLY').length}),[comparisonRows]);
