@@ -1,4 +1,6 @@
 ﻿import {useMemo,useState} from 'react';
+import {useNavigate} from 'react-router-dom';
+import {CloudFiles} from '../components/CloudPanel';
 import {useLiveQuery} from 'dexie-react-hooks';
 import {useEffect,useRef} from 'react';
 import {BrowserMultiFormatReader,type IScannerControls} from '@zxing/browser';
@@ -31,13 +33,14 @@ const getItemCategory = (item: CountSessionItem) => {
 };
 
 export default function StockCountPage(){
+  const navigate=useNavigate();
   const currentUser = getCurrentUser();
-  const selectedSessionId = Number(localStorage.getItem('audit-selected-session')) || undefined;
+  const selectedSessionId = Number(sessionStorage.getItem('audit-selected-session')) || undefined;
   const session = useLiveQuery(
     async () => {
       if (selectedSessionId) {
         const selectedSession = await db.countSessions.get(selectedSessionId);
-        if (selectedSession && canAccessBranch(currentUser, selectedSession.branchName)) return selectedSession;
+        if (selectedSession?.status==='ACTIVE' && canAccessBranch(currentUser, selectedSession.branchName)) return selectedSession;
       }
       const activeSessions = await db.countSessions.where('status').equals('ACTIVE').toArray();
       const allowedSessions = filterSessionsByUser(activeSessions, currentUser);
@@ -240,7 +243,7 @@ export default function StockCountPage(){
       countedBy: session.auditorName
     });
     setSelected(undefined);
-    setToast('บันทึกรายการสำเร็จ');
+    setToast('บันทึกในเครื่องแล้ว · รอซิงก์');
     setTimeout(() => setToast(''), 2500);
   };
 
@@ -261,8 +264,8 @@ export default function StockCountPage(){
       setFinishing(true);
       await exportCountSession(session,items,transactions);
       await auditRepository.closeSession(session.id!);
-      localStorage.removeItem('audit-selected-session');
-      location.assign('/count-history');
+      sessionStorage.removeItem('audit-selected-session');
+      navigate('/count-history');
     } catch (reason) {
       setFinishConfirm(false);
       setToast(reason instanceof Error?reason.message:'ไม่สามารถจบงานได้');
@@ -316,11 +319,11 @@ export default function StockCountPage(){
             <button className="btn-secondary" onClick={doExport}><Download/>Export Excel</button>
             <button className="btn-secondary" onClick={doBackup}><Download/>Backup JSON</button>
             <button className="btn-secondary" onClick={() => document.getElementById('recent')?.scrollIntoView({behavior:'smooth'})}><History/>ดูประวัติการนับ</button>
-            <button className="btn-secondary" onClick={() => location.assign('/movement')}><Plus/>เริ่มรอบนับใหม่</button>
+            <button className="btn-secondary" onClick={() => navigate('/movement')}><Plus/>เริ่มรอบนับใหม่</button>
 {currentUser?.role!=='USER'&&<button className="btn-danger-outline" onClick={() => setClear(true)}><Trash2/>ล้างข้อมูลรอบปัจจุบัน</button>}
           </div>
         </section>
-        <ExportHistory/>
+        <CloudFiles key={session.id} folder={String(session.id)}/><ExportHistory/>
         <div id="recent"><RecentCountHistory transactions={transactions}/></div>
       </aside>
     </div>

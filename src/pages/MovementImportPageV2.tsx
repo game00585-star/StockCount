@@ -17,7 +17,7 @@ export default function MovementImportPageV2(){
   const currentUser=getCurrentUser();
   const allSessions=(useLiveQuery(()=>db.countSessions.where('status').equals('ACTIVE').toArray(),[])||[]) as CountSession[];
   const sessions=filterSessionsByUser(allSessions,currentUser);
-  const [selectedId,setSelectedId]=useState<number|undefined>(()=>Number(localStorage.getItem(sessionKey))||undefined);
+  const [selectedId,setSelectedId]=useState<number|undefined>(()=>Number(sessionStorage.getItem(sessionKey))||undefined);
   const [creating,setCreating]=useState(false);
   const [rows,setRows]=useState<ParsedMovement[]>([]),[file,setFile]=useState(''),[message,setMessage]=useState(''),[saving,setSaving]=useState(false);
   const [pageSize,setPageSize]=usePageSize();
@@ -27,13 +27,13 @@ export default function MovementImportPageV2(){
   const nav=useNavigate();
   const matchedCount=useMemo(()=>rows.filter(row=>row.matched).length,[rows]);
   const selectedCount=useMemo(()=>rows.filter(row=>row.selected&&row.matched).length,[rows]);
-  const choose=(session:CountSession)=>{if(!canAccessBranch(currentUser,session.branchName))return;setSelectedId(session.id);localStorage.setItem(sessionKey,String(session.id));setCreating(false);setRows([]);};
+  const choose=(session:CountSession)=>{if(!canAccessBranch(currentUser,session.branchName))return;setSelectedId(session.id);sessionStorage.setItem(sessionKey,String(session.id));setCreating(false);setRows([]);};
   const openStock=(session:CountSession)=>{choose(session);void loadMovements(session.branchName).catch(error=>console.warn('Movement history',error));nav('/count');};
   const removeBranch=async(session:CountSession)=>{
-    if(!session.id||!confirm(`ลบสาขา ${session.branchName} และข้อมูลการนับทั้งหมดใช่หรือไม่?`))return;
+    if(!session.id||!confirm(`ย้ายรอบ ${session.branchName} เข้าถังขยะใช่หรือไม่?`))return;
     await auditRepository.deleteSession(session.id);
-    if(selectedId===session.id){setSelectedId(undefined);localStorage.removeItem(sessionKey);}
-    setMessage(`ลบสาขา ${session.branchName} แล้ว`);
+    if(selectedId===session.id){setSelectedId(undefined);sessionStorage.removeItem(sessionKey);}
+    setMessage(`ย้าย ${session.branchName} เข้าถังขยะ · รอซิงก์`);
   };
   const updateRows=(updater:(current:ParsedMovement[])=>ParsedMovement[])=>setRows(current=>updater(current));
   const createBranch=async()=>{
@@ -53,7 +53,7 @@ export default function MovementImportPageV2(){
     try{
       setSaving(true);
       await auditRepository.useAllowanceForSession(active.id,activeCount);
-      localStorage.setItem(sessionKey,String(active.id));
+      sessionStorage.setItem(sessionKey,String(active.id));
       nav('/count');
       return;
     }catch(error){setMessage(error instanceof Error?error.message:'ไม่สามารถอ้างอิงข้อมูล Allowance ได้');return;}
@@ -75,9 +75,9 @@ export default function MovementImportPageV2(){
     setPage(1);
     setMessage(`อ้างอิงสินค้าจาก Allowance แล้ว ${allowanceRows.length.toLocaleString('th-TH')} รายการ กรุณาตรวจสอบและกดยืนยันนำไปนับสต็อก`);
   };
-  const useRows=async()=>{
+  const applyRows=async()=>{
     if(!active||!selectedCount)return;
-    try{setSaving(true);await auditRepository.addMovement(file,rows,active,active.auditorName);localStorage.setItem(sessionKey,String(active.id));nav('/count');}
+    try{setSaving(true);await auditRepository.addMovement(file,rows,active,active.auditorName);sessionStorage.setItem(sessionKey,String(active.id));nav('/count');}
     catch(error){setMessage(error instanceof Error?error.message:'นำรายการไปนับไม่สำเร็จ');}finally{setSaving(false);}
   };
   if(currentUser?.role!=='ADMIN'&&!sessions.length)return <Page title="ไม่มีสาขาที่ได้รับสิทธิ์" subtitle="ติดต่อผู้ดูแลระบบให้เพิ่มสาขาให้ User นี้"><section className="panel"><p className="text-sm text-slate-600">User <b>{currentUser?.username}</b> ยังไม่ได้รับสิทธิ์เข้าสาขาใดในระบบ</p></section></Page>;
@@ -95,13 +95,13 @@ export default function MovementImportPageV2(){
     {currentUser?.role==='ADMIN'&&<button className="btn-primary mt-5" onClick={()=>setCreating(true)}>+ สร้างสาขาใหม่</button>}
   </section></Page>;
   return <Page title="ไฟล์รายการเคลื่อนไหว" subtitle="เลือกสาขาก่อนอัปโหลด — A = รหัสสินค้า, C = ชื่อสินค้า, D = หน่วยนับ">
-    <section className="mb-5 rounded-2xl bg-slate-950 p-4 text-white"><div className="flex flex-wrap items-center justify-between gap-3"><div><span className="text-xs text-slate-400">สาขาที่เลือก</span><b className="block text-lg">{active.branchName}</b><span className="text-xs text-slate-300">{active.sessionNumber} · {active.auditorName}</span></div><button className="btn-secondary" onClick={()=>{setSelectedId(undefined);localStorage.removeItem(sessionKey);setRows([]);}}>เปลี่ยน/เพิ่มสาขา</button></div></section>
+    <section className="mb-5 rounded-2xl bg-slate-950 p-4 text-white"><div className="flex flex-wrap items-center justify-between gap-3"><div><span className="text-xs text-slate-400">สาขาที่เลือก</span><b className="block text-lg">{active.branchName}</b><span className="text-xs text-slate-300">{active.sessionNumber} · {active.auditorName}</span></div><button className="btn-secondary" onClick={()=>{setSelectedId(undefined);sessionStorage.removeItem(sessionKey);setRows([]);}}>เปลี่ยน/เพิ่มสาขา</button></div></section>
     <section className="panel"><FileDrop label={`เลือกไฟล์รายการเคลื่อนไหวของ ${active.branchName}`} onFile={handle}/><div className="movement-allowance-fallback"><div><b>ไม่มีไฟล์รายการเคลื่อนไหว?</b><p>ใช้สินค้าทุกรายการที่พร้อมใช้งานจากไฟล์ Allowance แทนได้</p></div><button type="button" className="btn-secondary" disabled={!products.length||saving} onClick={useAllAllowance}>อ้างอิงสินค้าทั้งหมดจาก Allowance ({products.filter(product=>product.isActive).length.toLocaleString('th-TH')})</button></div>{rows.length>0&&<>
       <div className="mt-5"><MatchSummaryCards items={[{label:'ทั้งหมด',value:rows.length},{label:'พบ Allowance',value:matchedCount},{label:'เลือกไปนับ',value:selectedCount,tone:'text-rose-700'}]}/></div>
       <div className="mt-5 flex flex-wrap gap-2"><button className="btn-quiet" onClick={()=>updateRows(current=>current.map(row=>({...row,selected:!!row.matched})))}>เลือกทั้งหมด ({matchedCount})</button><button className="btn-quiet" onClick={()=>updateRows(current=>current.map(row=>({...row,selected:false})))}>ยกเลิกทั้งหมด</button></div>
       <div className="mt-4"><MovementImportPreview rows={rows.slice((page-1)*pageSize,page*pageSize)} onToggle={index=>{const absoluteIndex=(page-1)*pageSize+index;updateRows(current=>current.map((row,rowIndex)=>rowIndex===absoluteIndex&&row.matched?{...row,selected:!row.selected}:row))}}/></div>
       <PageSizeControl total={rows.length} page={page} setPage={setPage} pageSize={pageSize} setPageSize={setPageSize}/>
-      <button className="btn-primary mt-4 w-full" disabled={!selectedCount||saving} onClick={()=>void useRows()}>{saving?'กำลังนำรายการเข้า...':`นำรายการไปนับที่ ${active.branchName} (${selectedCount})`}</button>
+      <button className="btn-primary mt-4 w-full" disabled={!selectedCount||saving} onClick={()=>void applyRows()}>{saving?'กำลังนำรายการเข้า...':`นำรายการไปนับที่ ${active.branchName} (${selectedCount})`}</button>
     </>}</section>{message&&<div className="notice">{message}</div>}
   </Page>;
 }

@@ -1,26 +1,25 @@
+import {resolveSessionItems} from './sessionItems';
 import {db} from '../db/database';
 import type {CountSession,CountTransaction,ParsedMovement,ParsedProduct,ProductMasterRow} from '../types';
 import {createSessionNumber,enrichAllowanceWithProductMaster} from '../utils/stock';
-import {newRowId,movementStart,queueDeletes, queueSync} from './supabaseSync';
+import {currentId,newRowId,movementStart,queueDeletes, queueSync} from './supabaseSync';
 import {getCurrentUser,verifyHistoryDeleteCredentials} from './authService';
 
 async function deleteSessionData(sessionId:number){
-  const itemKeys=await db.countSessionItems.where('sessionId').equals(sessionId).primaryKeys();
-  const transactionKeys=await db.countTransactions.where('sessionId').equals(sessionId).primaryKeys();
-  const damagedKeys=await db.damagedCounts.where('sessionId').equals(sessionId).primaryKeys();
-  const exportKeys=await db.exportRecords.where('sessionId').equals(sessionId).primaryKeys();
-  await db.transaction('rw',[db.countSessions,db.countSessionItems,db.countTransactions,db.damagedCounts,db.exportRecords],async()=>{await db.countSessionItems.where('sessionId').equals(sessionId).delete();await db.countTransactions.where('sessionId').equals(sessionId).delete();await db.damagedCounts.where('sessionId').equals(sessionId).delete();await db.exportRecords.where('sessionId').equals(sessionId).delete();await db.countSessions.delete(sessionId);});
-  await queueDeletes([
-    {table:'countSessions',key:sessionId},
-    ...itemKeys.map(key=>({table:'countSessionItems',key})),
-    ...transactionKeys.map(key=>({table:'countTransactions',key})),
-    ...damagedKeys.map(key=>({table:'damagedCounts',key})),
-    ...exportKeys.map(key=>({table:'exportRecords',key}))
-  ]);
-  queueSync(['countSessions','countSessionItems','countTransactions','damagedCounts']);
+  const session=await db.countSessions.get(sessionId);
+  if(!session||session.status==='TRASH')return;
+  await db.countSessions.update(sessionId,{status:'TRASH',priorStatus:session.status,archivedAt:new Date(),archivedBy:currentId(),updatedAt:new Date()});
+  queueSync(['countSessions']);
 }
 
 export const auditRepository={
+  async restoreSession(id:number){
+    if(getCurrentUser()?.role!=='ADMIN')throw Error('เฉพาะผู้ดูแล');
+    const s=await db.countSessions.get(id);
+    if(s?.status!=='TRASH'||!s.priorStatus)throw Error('ไม่พบรอบในถังขยะ');
+    await db.countSessions.update(id,{status:s.priorStatus,archivedAt:undefined,archivedBy:undefined,priorStatus:undefined,updatedAt:new Date()});
+    queueSync(['countSessions']);
+  },
   async applyProductMaster(masterRows:ProductMasterRow[]){
     const products=await db.products.toArray(),now=new Date(),source:ParsedProduct[]=products.map((product,index)=>({row:index+2,productCode:product.productCode,productName:product.productName,unit:product.unit,categoryCode:product.categoryCode,categoryName:product.categoryName,barcode:product.barcode,unitPrice:product.unitPrice})),matched=enrichAllowanceWithProductMaster(source,masterRows).filter(row=>row.masterMatched),oldByCode=new Map(products.map(product=>[product.productCode,product]));
     if(matched.length)await db.products.bulkPut(matched.map(row=>({...oldByCode.get(row.productCode)!,barcode:row.barcode,unitPrice:row.unitPrice,updatedAt:now})));
@@ -31,7 +30,7 @@ export const auditRepository={
     const now=new Date(),valid=rows.filter(r=>r.status==='insert'||r.status==='update');
     await db.transaction('rw',db.products,db.allowanceImports,async()=>{
       await db.products.bulkPut(valid.map(r=>({productCode:r.productCode,productName:r.productName,unit:r.unit,categoryCode:r.categoryCode,categoryName:r.categoryName,barcode:r.barcode,unitPrice:r.unitPrice,isActive:true,createdAt:now,updatedAt:now})));
-      await db.allowanceImports.add({fileName,totalRows:rows.length,insertedCount:rows.filter(r=>r.status==='insert').length,updatedCount:rows.filter(r=>r.status==='update').length,skippedCount:rows.filter(r=>r.status==='skip').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by});
+      await db.allowanceImports.add({id:newRowId(),fileName,totalRows:rows.length,insertedCount:rows.filter(r=>r.status==='insert').length,updatedCount:rows.filter(r=>r.status==='update').length,skippedCount:rows.filter(r=>r.status==='skip').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by});
     });
     queueSync(['products','allowanceImports']);
   },
@@ -50,19 +49,30 @@ export const auditRepository={
   },
   async createSession(data:Pick<CountSession,'branchName'|'countDate'|'auditorName'|'note'>):Promise<number>{
     const now=new Date(),today=await db.countSessions.filter(s=>new Date(s.createdAt).toDateString()===now.toDateString()).count();
-    const id=Number(await db.countSessions.add({...data,sessionNumber:createSessionNumber(now,today+1),status:'ACTIVE',createdBy:data.auditorName,createdAt:now,updatedAt:now}));
+    const rowId=newRowId();
+    const id=Number(await db.countSessions.add({...data,id:rowId,sessionNumber:createSessionNumber(now,today+1)+(rowId?'-'+rowId.toString(36):''),status:'ACTIVE',createdBy:data.auditorName,createdAt:now,updatedAt:now}));
     queueSync(['countSessions']);return id;
   },
   async addMovement(fileName:string,rows:ParsedMovement[],session:CountSession,by:string){
     const now=new Date();
     const first=await movementStart();
     const importId=await db.transaction('rw',db.movementImports,db.movementItems,db.countSessionItems,db.countSessions,async()=>{
-      const importId=Number(await db.movementImports.add({fileName,branchName:session.branchName,totalRows:rows.length,matchedCount:rows.filter(r=>r.matched).length,unmatchedCount:rows.filter(r=>!r.matched&&r.status==='valid').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by}));
+      const current=await db.countSessions.get(session.id!);
+      if(current?.status!=='ACTIVE')throw Error('รอบนี้ไม่เปิดรับรายการ');
+      const selected=new Set(rows.filter(r=>r.selected&&r.matched&&r.product).map(r=>r.productCode));
+      const previous=await db.countSessionItems.where('sessionId').equals(session.id!).toArray();
+      const stale=previous.filter(r=>!selected.has(r.productCode));
+      if(stale.length){
+        const counted=await db.countTransactions.where('sessionId').equals(session.id!).toArray();
+        if(counted.length)throw Error('มีการนับแล้ว กรุณาสร้างรอบใหม่ก่อนเปลี่ยนชุดสินค้า');
+        await db.countSessionItems.bulkDelete(stale.map(r=>r.id!));
+      }
+      const importId=Number(await db.movementImports.add({id:newRowId(),fileName,branchName:session.branchName,totalRows:rows.length,matchedCount:rows.filter(r=>r.matched).length,unmatchedCount:rows.filter(r=>!r.matched&&r.status==='valid').length,duplicateCount:rows.filter(r=>r.status==='duplicate').length,invalidCount:rows.filter(r=>r.status==='invalid').length,importedAt:now,importedBy:by}));
       await db.movementItems.bulkAdd(rows.map((r,index)=>({...first?{id:first+index}:{},movementImportId:importId,productCode:r.productCode,sourceProductName:r.sourceProductName,sourceUnit:r.sourceUnit,sourceBalance:r.sourceBalance,matched:!!r.matched,matchReason:r.matchReason||'',createdAt:now})));
       for(const r of rows.filter(r=>r.selected&&r.matched&&r.product)){
         const existing=await db.countSessionItems.where('[sessionId+productCode]').equals([session.id!,r.productCode]).first();
         const data={sessionId:session.id!,productCode:r.productCode,productNameSnapshot:r.product!.productName,unitSnapshot:r.product!.unit,sourceBalance:r.sourceBalance,addedAt:existing?.addedAt||now};
-        if(existing?.id)await db.countSessionItems.update(existing.id,data);else await db.countSessionItems.add(data);
+        if(existing?.id)await db.countSessionItems.update(existing.id,data);else await db.countSessionItems.add({...data,id:newRowId()});
       }
       await db.countSessions.update(session.id!,{itemSource:'MOVEMENT',movementImportId:importId,movementFileName:fileName,updatedAt:now});
       return importId;
@@ -71,10 +81,10 @@ export const auditRepository={
   async useAllowanceForSession(sessionId:number,productCount:number){
     const session=await db.countSessions.get(sessionId);
     if(!session)throw new Error('ไม่พบรอบนับที่ต้องการ');
-    // Existing count transactions remain valid when switching to the shared
-    // Allowance list, so selecting Allowance must not be blocked after counting.
-    const transactionCount=0;
-    if(transactionCount>0&&session.itemSource!=='ALLOWANCE')throw new Error('รอบนี้เริ่มนับแล้ว จึงไม่สามารถเปลี่ยนแหล่งรายการสินค้าได้');
+    const transactionCount=await db.countTransactions.where('sessionId').equals(sessionId).count();
+    if(session.status!=='ACTIVE')throw Error('รอบนี้ปิดแล้ว');
+    if(session.itemSource==='ALLOWANCE')return;
+    if(transactionCount>0)throw Error('เริ่มนับแล้ว กรุณาสร้างรอบใหม่');
     const now=new Date();
     const oldItemKeys=await db.countSessionItems.where('sessionId').equals(sessionId).primaryKeys();
     await db.transaction('rw',db.countSessions,db.countSessionItems,async()=>{
@@ -84,13 +94,26 @@ export const auditRepository={
     if(oldItemKeys.length)await queueDeletes(oldItemKeys.map(key=>({table:'countSessionItems',key})));
     queueSync(['countSessions','countSessionItems']);
   },
-  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){await db.countTransactions.add({id:newRowId(),...input,createdAt:new Date()});await db.countSessions.update(input.sessionId,{updatedAt:new Date()});queueSync(['countTransactions','countSessions']);},
+  async addTransaction(input:Omit<CountTransaction,'id'|'createdAt'>){
+    await db.transaction('rw',db.countSessions,db.countTransactions,async()=>{
+      if((await db.countSessions.get(input.sessionId))?.status!=='ACTIVE')throw Error('รอบนี้ปิดแล้ว');
+      await db.countTransactions.add({...input,id:newRowId(),stockAuthor:currentId(),countedBy:getCurrentUser()?.displayName||input.countedBy,createdAt:new Date()});
+    });
+    queueSync(['countTransactions']);
+  },
   async closeSession(sessionId:number){
     const session=await db.countSessions.get(sessionId);
     if(!session)throw new Error('ไม่พบรอบนับที่ต้องการจบงาน');
     if(session.status==='CLOSED')return;
-    await db.countSessions.update(sessionId,{status:'CLOSED',updatedAt:new Date()});
-    queueSync(['countSessions']);
+    if(session.status!=='ACTIVE')throw Error('รอบนี้ไม่ได้เปิดอยู่');
+    await db.transaction('rw',db.countSessions,db.countSessionItems,db.products,async()=>{
+      if(session.itemSource==='ALLOWANCE'){
+        const items=resolveSessionItems(session,await db.countSessionItems.where('sessionId').equals(sessionId).toArray(),await db.products.toArray());
+        await db.countSessionItems.bulkAdd(items.filter(item=>!item.id).map(item=>({...item,id:newRowId()})));
+      }
+      await db.countSessions.update(sessionId,{status:'CLOSED',frozen:true,updatedAt:new Date()});
+    });
+    queueSync(['countSessions','countSessionItems']);
   },
   async clearSession(sessionId:number){
     const itemKeys=await db.countSessionItems.where('sessionId').equals(sessionId).primaryKeys();

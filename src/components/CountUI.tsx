@@ -11,7 +11,7 @@ export function StockCountHeader({session,total,counted}:{session:CountSession;t
   const currentUser = getCurrentUser();
   const allSessions = (useLiveQuery(() => db.countSessions.where('status').equals('ACTIVE').toArray(), []) || []) as CountSession[];
   const sessions = filterSessionsByUser(allSessions, currentUser);
-  const choose = (id:number) => {localStorage.setItem('audit-selected-session', String(id)); window.dispatchEvent(new Event('stock-branch'))};
+  const choose = (id:number) => {sessionStorage.setItem('audit-selected-session', String(id)); window.dispatchEvent(new Event('stock-branch'))};
   return <>
     <section className="panel mb-5">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="eyebrow">BRANCH COUNT</p><h2 className="section-title">เลือกสาขาที่ต้องการนับ</h2></div>{currentUser?.role!=='USER'&&<button className="btn-secondary" onClick={() => location.assign('/movement')}>+ เพิ่มสาขา</button>}</div>

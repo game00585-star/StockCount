@@ -5,7 +5,7 @@ export function resolveSessionItems(
   storedItems:CountSessionItem[],
   products:Product[]
 ):CountSessionItem[]{
-  if(!session?.id||session.itemSource!=='ALLOWANCE')return storedItems;
+  if(!session?.id||session.frozen||session.itemSource!=='ALLOWANCE')return storedItems;
   const allowanceItems=products.filter(product=>product.isActive).map(product=>({
     sessionId:session.id!,
     productCode:product.productCode,

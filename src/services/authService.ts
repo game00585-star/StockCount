@@ -20,7 +20,7 @@ export function getCurrentUser(){return current}
 export function logout(){
   closeCloud();
   current=undefined;
-  localStorage.removeItem('audit-selected-session');
+  sessionStorage.removeItem('audit-selected-session');
   window.dispatchEvent(new Event('audit-auth-changed'));
 }
 export async function login(username:string,password:string){
