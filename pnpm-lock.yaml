@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      zxing-wasm:
+        specifier: 3.1.9
+        version: 3.1.9
       '@tailwindcss/vite':
         specifier: 4.2.1
         version: 4.2.1(vite@7.3.6(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.49.0))
@@ -86,6 +89,12 @@ importers:
         version: 3.2.4(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@7.2.0)(terser@5.49.0)
 
 packages:
+
+  '@types/emscripten@1.41.6':
+    resolution: {integrity: sha512-uN+9i8bFT5CUcZfyIEYDrSueACEyKGbUs5kC/72DGlZZoinh84sJfVV0i8UOJD1asdzkvLPBRrKs41kZ8MdEXg==}
+
+  zxing-wasm@3.1.9:
+    resolution: {integrity: sha512-JcAPYEebzxAg739eg3d3x9CQEFFDL/kjeFExjAT976w2ULqdOz5spxSZhi+QC/Ge8vF6Q8jGHhNsjGtoNSeu/Q==}
 
   '@apideck/better-ajv-errors@0.3.7':
     resolution: {integrity: sha512-TajUJwGWbDwkCx/CZi7tRE8PVB7simCvKJfHUsSdvps+aTM/PDPP4gkLmKnc+x3CE//y9i/nj74GqdL/hwk7Iw==}
@@ -2919,6 +2928,12 @@ packages:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
 snapshots:
+
+  '@types/emscripten@1.41.6': {}
+
+  zxing-wasm@3.1.9:
+    dependencies:
+      '@types/emscripten': 1.41.6
 
   '@apideck/better-ajv-errors@0.3.7(ajv@8.20.0)':
     dependencies:
