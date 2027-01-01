@@ -3,7 +3,8 @@ import {useNavigate} from 'react-router-dom';
 import {CloudFiles} from '../components/CloudPanel';
 import {useLiveQuery} from 'dexie-react-hooks';
 import {useEffect,useRef} from 'react';
-import {BrowserMultiFormatReader,type IScannerControls} from '@zxing/browser';
+import {SmartScanner} from './SmartScanner';
+import {scanIndex} from './scanCore';
 import {Camera,CheckCircle2,Download,History,Plus,Search,Trash2,X} from 'lucide-react';
 import {db} from '../db/database';
 import type {CountSessionItem} from '../types';
@@ -71,12 +72,9 @@ export default function StockCountPage(){
   const [finishing,setFinishing] = useState(false);
   const [toast,setToast] = useState('');
   const [scannerOpen,setScannerOpen] = useState(false);
-  const [scannerError,setScannerError] = useState('');
   const [addProductOpen,setAddProductOpen] = useState(false);
   const scanBuffer = useRef('');
   const lastScanKeyAt = useRef(0);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const scannerControls = useRef<IScannerControls | undefined>(undefined);
 
   const productByCode = useMemo(() => {
     const map = new Map<string, (typeof products)[number]>();
@@ -85,11 +83,7 @@ export default function StockCountPage(){
     });
     return map;
   }, [products]);
-  const productCodeByBarcode = useMemo(() => {
-    const map = new Map<string,string>();
-    products.forEach(product => {if(product.barcode)map.set(normalizeCode(product.barcode),normalizeCode(product.productCode))});
-    return map;
-  }, [products]);
+  const lookup=useMemo(()=>scanIndex(products,items,session?.id),[products,items,session?.id]);
   const categories = useMemo(() => {
     const set = new Set<string>();
     items.forEach(item => {
@@ -141,9 +135,9 @@ export default function StockCountPage(){
     }), [items, transactionsByCode, productByCode, query, category, filter, sort]);
 
   const openBarcode = (rawCode:string) => {
-    const code = normalizeCode(rawCode);
-    if (!code) return;
-    const matchedProductCode=productCodeByBarcode.get(code)||code,exact = items.find(item => normalizeCode(item.productCode) === matchedProductCode);
+    const code=rawCode.trim();
+    if(!code)return;
+    const result=lookup(code),exact=typeof result==='string'?undefined:result;
     setQuery(code);
     setCategory('all');
     setFilter('all');
@@ -151,7 +145,7 @@ export default function StockCountPage(){
       setSelected(exact);
       setToast(`พบบาร์โค้ด ${code}: ${exact.productNameSnapshot}`);
     } else {
-      setToast(`ไม่พบบาร์โค้ด ${code} ในรอบนับนี้`);
+      setToast(String(result));
       const input=document.querySelector<HTMLInputElement>('.stock-filters input');
       input?.focus();
       input?.select();
@@ -161,7 +155,7 @@ export default function StockCountPage(){
 
   useEffect(() => {
     const receiveScanner = (event:KeyboardEvent) => {
-      if (selected || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (scannerOpen || selected || event.ctrlKey || event.altKey || event.metaKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.matches('input, textarea, select, [contenteditable="true"]')) return;
       const now = Date.now();
@@ -180,41 +174,8 @@ export default function StockCountPage(){
     };
     window.addEventListener('keydown', receiveScanner);
     return () => window.removeEventListener('keydown', receiveScanner);
-  }, [items, selected]);
+  }, [lookup, selected, scannerOpen]);
 
-  useEffect(() => {
-    if (!scannerOpen || !videoRef.current) return;
-    let disposed = false;
-    const reader = new BrowserMultiFormatReader(undefined, {delayBetweenScanAttempts: 120});
-    reader.decodeFromConstraints(
-      {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}},
-      videoRef.current,
-      result => {
-        if (!result || disposed) return;
-        const code = result.getText();
-        scannerControls.current?.stop();
-        scannerControls.current = undefined;
-        setScannerOpen(false);
-        openBarcode(code);
-      }
-    ).then(controls => {
-      if (disposed) controls.stop();
-      else scannerControls.current = controls;
-    }).catch(error => {
-      if (disposed) return;
-      const name = error instanceof Error ? error.name : '';
-      setScannerError(name === 'NotAllowedError'
-        ? 'ไม่ได้รับอนุญาตให้ใช้กล้อง กรุณาอนุญาต Camera ในการตั้งค่าเว็บไซต์'
-        : name === 'NotFoundError'
-          ? 'ไม่พบกล้องบนอุปกรณ์นี้'
-          : 'เปิดกล้องไม่สำเร็จ กรุณาใช้ HTTPS และตรวจสอบสิทธิ์กล้อง');
-    });
-    return () => {
-      disposed = true;
-      scannerControls.current?.stop();
-      scannerControls.current = undefined;
-    };
-  }, [scannerOpen, items]);
 
   if (!session) {
     return <Page title="นับสต็อก" subtitle="สร้างสาขาและรอบนับจากเมนูไฟล์รายการเคลื่อนไหวก่อน">
@@ -280,7 +241,7 @@ export default function StockCountPage(){
       <section className="panel">
         <div className="panel-heading stock-list-heading"><div><h2 className="section-title">รายการสินค้าในรอบนับ</h2><p>เพิ่มสินค้าที่มาภายหลังได้โดยไม่ต้องเริ่มรอบนับใหม่</p></div><button className="btn-primary" onClick={()=>setAddProductOpen(true)}><Plus/>เพิ่มสินค้า</button></div>
         <div className="stock-filters grid gap-3" onKeyDown={event=>{if(event.key==='Enter'&&event.target instanceof HTMLInputElement){event.preventDefault();openBarcode(query)}}}>
-          <label className="input-shell barcode-search-shell"><Search/><input value={query} onChange={e => {setQuery(e.target.value);setPage(1)}} placeholder="ค้นหาชื่อสินค้า / รหัสสินค้า / หมวดหมู่"/><button type="button" className="barcode-camera-button" aria-label="เปิดกล้องสแกนบาร์โค้ด" title="สแกนบาร์โค้ดด้วยกล้อง" onClick={event=>{event.preventDefault();setScannerError('');setScannerOpen(true)}}><Camera/></button></label>
+          <label className="input-shell barcode-search-shell"><Search/><input value={query} onChange={e => {setQuery(e.target.value);setPage(1)}} placeholder="ค้นหาชื่อสินค้า / รหัสสินค้า / หมวดหมู่"/><button type="button" className="barcode-camera-button" aria-label="เปิดกล้องสแกนบาร์โค้ด" title="สแกนบาร์โค้ดด้วยกล้อง" onClick={event=>{event.preventDefault();setScannerOpen(true)}}><Camera/></button></label>
           <select className="input" value={category} onChange={e => {setCategory(e.target.value);setPage(1)}}>
             <option value="all">ทุกหมวดหมู่</option>
             {categories.map(name => <option key={name} value={name}>{name}</option>)}
@@ -329,7 +290,7 @@ export default function StockCountPage(){
     </div>
 
     {selected && <CountStepModal item={selected} transactions={transactions.filter(t => normalizeCode(t.productCode) === normalizeCode(selected.productCode))} auditor={session.auditorName} onClose={() => setSelected(undefined)} onSave={save}/>}
-    {scannerOpen && <div className="modal-backdrop barcode-scanner-backdrop" role="dialog" aria-modal="true" aria-label="สแกนบาร์โค้ด"><div className="modal-card barcode-scanner-card"><div className="barcode-scanner-head"><div><h2>สแกนบาร์โค้ดสินค้า</h2><p>หันกล้องไปที่บาร์โค้ด ระบบจะค้นหาให้อัตโนมัติ</p></div><button type="button" className="barcode-scanner-close" aria-label="ปิดกล้อง" onClick={()=>setScannerOpen(false)}><X/></button></div><div className="barcode-video-wrap"><video ref={videoRef} autoPlay muted playsInline/><div className="barcode-scan-line"/></div>{scannerError&&<div className="backup-danger mt-4" role="alert">{scannerError}</div>}<button type="button" className="btn-secondary full-button mt-4" onClick={()=>setScannerOpen(false)}>ปิดกล้อง</button></div></div>}
+    {scannerOpen && <SmartScanner key={session?.id} lookup={lookup} onClose={()=>setScannerOpen(false)} onPick={item=>{setScannerOpen(false);setSelected(item)}}/>}
     <AddSessionProductDialog open={addProductOpen} sessionId={session.id!} products={products} existingItems={items} onClose={()=>setAddProductOpen(false)} onAdded={item=>{setQuery(item.productCode);setCategory('all');setFilter('all');setPage(1);setToast(`เพิ่ม ${item.productNameSnapshot} เข้ารอบนับแล้ว`);window.setTimeout(()=>setToast(''),2500)}}/>
     <ConfirmDialog open={clear} title="ล้างข้อมูลรอบปัจจุบัน?" detail="รายการสินค้าและประวัติการนับในรอบนี้จะถูกลบ การกระทำนี้ย้อนกลับไม่ได้" onCancel={() => setClear(false)} onConfirm={async() => {await auditRepository.clearSession(session.id!);setClear(false);setToast('ล้างข้อมูลรอบปัจจุบันแล้ว')}}/>
     <ConfirmDialog open={finishConfirm} title="ยืนยันจบงานนับสต็อก?" detail="ระบบจะสร้างไฟล์ Excel ปิดรอบนับ และย้ายข้อมูลไปเมนูประวัติการนับสินค้า หลังจบงานจะเพิ่มรายการนับในรอบนี้ไม่ได้" onCancel={()=>!finishing&&setFinishConfirm(false)} onConfirm={()=>void finishWork()}/>
